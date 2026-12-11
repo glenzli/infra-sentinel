@@ -52,6 +52,11 @@ export interface CollectorProjection {
 }
 
 export interface NetworkDiagnosticsProjection {
+  local_controller?: {
+    status: string;
+    reason?: "controller_missing" | "platform_unsupported" | "sample_failed" | null;
+    last_observed_at?: string | null;
+  };
   traffic_alert?: {
     level?: string;
     windows?: Record<string, Record<string, number>>;
@@ -85,6 +90,12 @@ export interface ActiveDiagnostic {
 export interface DiagnosticEvent extends ActiveDiagnostic {
   diagnostic_id: string;
   transition: DiagnosticTransition;
+  repeat?: {
+    transition_count: number;
+    occurrence_count: number;
+    first_observed_at: string;
+    last_recovered_at: string | null;
+  };
 }
 
 export interface DiagnosticCoverage {

@@ -29,6 +29,10 @@ Codex rollout token parsing, lineage-aware inherited-prefix suppression,
 scoped cross-file deduplication, durable request-increment ledger updates, and
 read-only reconstruction. The ledger retains daily totals, current-day hour
 buckets, and optional reported timing for each model's latest completed main-chat turn.
+`metrics/codex_ledger.py` owns SQLite import and transactional checkpoints. It
+stores file offsets, observed aggregates, and the exact fingerprint index
+together. Normal sampling looks up only fingerprints in the new tails and
+writes changed records. Legacy JSON remains a migration snapshot.
 Old checkpoints backfill timing in bounded, resumable metadata-only scans without
 replaying accounting offsets, aggregates or deduplication keys.
 The AI performance owner in `resources/ai/performance.py` validates optional scalar
@@ -47,8 +51,8 @@ setup use case, never in a collector. The Agent wires its lifecycle and the
 Codex collector consumes only safe diagnostic groups, independently of usage.
 `metrics/usage_receipts.py` owns strict counts-only admission, hashed attempt
 identities and the durable idempotent ledger for otherwise uncollected CLI runs.
-The sampling loop handles `ai.usage.receipt.record`; `cli/usage_receipts.py`
-only publishes private command files and awaits an acknowledgement. The
+The sampling loop handles `ai.usage.receipt.record`. `cli/usage_receipts.py`
+routes native callbacks, publishes private commands, and reads acknowledgements. The
 read-only `resources/ai/usage_receipts.py` adapter receives grouped counts from
 the ledger owner and exposes daily/model/hour totals without timing. This is
 an outer-caller integration, not discovery of arbitrary temporary state.
@@ -57,6 +61,10 @@ session-wide per-model counts, including disjoint cache reads and writes. It
 owns native session/model identity and rejects resumed cumulative snapshots;
 `cli/usage_receipts.py` submits only its validated counts. Native transcripts,
 provider identity claims, costs and timings never enter that ledger.
+`resources/ai/isolated_cli_usage.py` reconciles exact Codex app-server turn
+counts against native deltas. `resources/ai/antigravity.py` reuses its generation
+reader for one fresh, caller-attested AGY conversation. The caller owns the
+original completion time, attempt identity, and isolation assertion.
 `resources/ai/claude_code_pricing.py` owns its dedicated, dated API references
 and disjoint token-leg estimates. Unknown cache-write tariffs remain unpriced;
 model context/effort display grouping never rewrites source identities or prices.
@@ -78,8 +86,9 @@ the Collector or SQLite owner.
 `core/diagnostics.py` normalizes already-collected Projection facts into bounded
 conditions and explicit observation coverage. `metrics/diagnostics.py` owns the
 durable diagnostic journal, atomic occurrence/change/recovery transitions,
-retention, and bounded read-only queries. The sampling loop is its only writer;
-the desktop and `cli/diagnostics.py` consume the same query contract. Missing or
+prioritized retention, and optional read-only grouping of repeated coverage
+changes. The sampling loop is its only writer. The desktop and
+`cli/diagnostics.py` consume the same query contract. Missing or
 disabled observation never confirms recovery, and reading a snapshot never
 refreshes its observation time.
 

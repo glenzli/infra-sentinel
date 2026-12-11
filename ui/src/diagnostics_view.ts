@@ -1,6 +1,7 @@
 import "./diagnostics_view.css";
 import type { ActiveDiagnostic, DiagnosticCategory, DiagnosticEvent, DiagnosticsProjection } from "./bridge";
 import type { DiagnosticsAnalysisSnapshot, DiagnosticsCategoryFilter, DiagnosticsTimeRange } from "./diagnostics_analysis";
+import { formatDuration } from "./format";
 import { currentLocale, tr } from "./i18n";
 
 function escapeHtml(value: unknown): string {
@@ -114,8 +115,32 @@ function severityLabel(severity: string): string {
 function renderEvent(event: DiagnosticEvent, expanded: boolean): string {
   const observed = event.observation_status === "observed";
   const transitionClass = observed ? event.transition : "unobserved";
-  const detail = diagnosticText(event, "detail");
-  return `<details class="diagnostics-event diagnostics-event--${escapeHtml(event.severity)}" data-diagnostics-event="${escapeHtml(event.id)}"${expanded ? " open" : ""}><summary><time class="diagnostics-event__time" datetime="${escapeHtml(event.observed_at)}" title="${escapeHtml(timestamp(event.observed_at))}">${escapeHtml(timestamp(event.observed_at, true))}</time><span class="diagnostics-transition diagnostics-transition--${escapeHtml(transitionClass)}">${escapeHtml(transitionLabel(event.transition))}</span><span class="diagnostics-event__source">${escapeHtml(sourceLabel(event))}<small>${escapeHtml(categoryLabel(event.category))}</small></span><span class="diagnostics-event__title">${escapeHtml(diagnosticText(event, "title"))}${!observed ? `<small>${escapeHtml(observationLabel(event.observation_status))}</small>` : ""}</span></summary><div class="diagnostics-event__detail"><p>${escapeHtml(detail)}</p><dl><div><dt>${tr("Severity", "级别")}</dt><dd>${escapeHtml(severityLabel(event.severity))}</dd></div><div><dt>${tr("First observed", "首次观测")}</dt><dd>${escapeHtml(timestamp(event.started_at))}</dd></div><div><dt>${tr("Observation", "观测状态")}</dt><dd>${escapeHtml(observationLabel(event.observation_status))}</dd></div><div><dt>${tr("Source identifier", "数据源标识")}</dt><dd><code>${escapeHtml(event.source_id)}</code></dd></div><div><dt>${tr("Diagnostic code", "诊断代码")}</dt><dd><code>${escapeHtml(event.code)}</code></dd></div><div><dt>${tr("Event identifier", "事件标识")}</dt><dd><code>${escapeHtml(event.id)}</code></dd></div></dl></div></details>`;
+  const repeat = event.repeat;
+  const label = repeat ? tr(`${repeat.transition_count} changes`, `${repeat.transition_count} 次变化`) : transitionLabel(event.transition);
+  const spanSeconds = repeat ? (Date.parse(event.observed_at) - Date.parse(repeat.first_observed_at)) / 1_000 : 0;
+  const repeatDetails = repeat ? `
+    <div><dt>${tr("First change in range", "所选范围内首次变化")}</dt><dd>${escapeHtml(timestamp(repeat.first_observed_at))}</dd></div>
+    <div><dt>${tr("Span of changes", "变化时间跨度")}</dt><dd>${escapeHtml(formatDuration(spanSeconds))}</dd></div>
+    <div><dt>${tr("Times raised", "触发次数")}</dt><dd>${escapeHtml(repeat.occurrence_count)}</dd></div>
+    <div><dt>${tr("Latest transition", "最近变化")}</dt><dd>${escapeHtml(transitionLabel(event.transition))}</dd></div>
+    ${repeat.last_recovered_at ? `<div><dt>${tr("Last recovery in range", "所选范围内最近恢复")}</dt><dd>${escapeHtml(timestamp(repeat.last_recovered_at))}</dd></div>` : ""}`
+    : `<div><dt>${tr("First observed", "首次观测")}</dt><dd>${escapeHtml(timestamp(event.started_at))}</dd></div>`;
+  return `<details class="diagnostics-event diagnostics-event--${escapeHtml(event.severity)}" data-diagnostics-event="${escapeHtml(event.id)}"${expanded ? " open" : ""}>
+    <summary>
+      <time class="diagnostics-event__time" datetime="${escapeHtml(event.observed_at)}" title="${escapeHtml(timestamp(event.observed_at))}">${escapeHtml(timestamp(event.observed_at, true))}</time>
+      <span class="diagnostics-transition diagnostics-transition--${escapeHtml(transitionClass)}">${escapeHtml(label)}</span>
+      <span class="diagnostics-event__source">${escapeHtml(sourceLabel(event))}<small>${escapeHtml(categoryLabel(event.category))}</small></span>
+      <span class="diagnostics-event__title">${escapeHtml(diagnosticText(event, "title"))}${!observed ? `<small>${escapeHtml(observationLabel(event.observation_status))}</small>` : ""}</span>
+    </summary>
+    <div class="diagnostics-event__detail"><p>${escapeHtml(diagnosticText(event, "detail"))}</p><dl>
+      <div><dt>${tr("Severity", "级别")}</dt><dd>${escapeHtml(severityLabel(event.severity))}</dd></div>
+      ${repeatDetails}
+      <div><dt>${tr("Observation", "观测状态")}</dt><dd>${escapeHtml(observationLabel(event.observation_status))}</dd></div>
+      <div><dt>${tr("Source identifier", "数据源标识")}</dt><dd><code>${escapeHtml(event.source_id)}</code></dd></div>
+      <div><dt>${tr("Diagnostic code", "诊断代码")}</dt><dd><code>${escapeHtml(event.code)}</code></dd></div>
+      <div><dt>${tr("Event identifier", "事件标识")}</dt><dd><code>${escapeHtml(event.id)}</code></dd></div>
+    </dl></div>
+  </details>`;
 }
 
 function renderFilters(state: DiagnosticsAnalysisSnapshot): string {
@@ -146,9 +171,13 @@ export function renderDiagnosticsPage(current: DiagnosticsProjection | undefined
     : state.error && !state.ready ? tr("No history results loaded.", "尚未读取历史结果。")
       : !state.ready || data?.available !== true ? tr("Diagnostic history is currently unavailable.", "诊断历史暂不可用。")
         : tr("No recorded changes match these filters.", "当前筛选范围内没有已记录的变化。");
+  const grouped = events.some((event) => event.repeat);
   const resultCount = !state.ready || data?.available !== true ? tr("No history results available", "暂无可用历史结果")
-    : data.truncated ? tr(`Showing the newest ${events.length} matching changes (result limit reached).`, `仅显示最近 ${events.length} 条匹配变化（已达显示上限）。`)
-      : tr(`${events.length} recorded changes`, `${events.length} 条已记录变化`);
+    : data.truncated ? (grouped
+      ? tr(`Showing the newest ${events.length} matching entries (result limit reached).`, `仅显示最近 ${events.length} 条匹配记录（已达显示上限）。`)
+      : tr(`Showing the newest ${events.length} matching changes (result limit reached).`, `仅显示最近 ${events.length} 条匹配变化（已达显示上限）。`))
+      : grouped ? tr(`${events.length} history ${events.length === 1 ? "entry" : "entries"}`, `${events.length} 条历史记录`)
+        : tr(`${events.length} recorded changes`, `${events.length} 条已记录变化`);
   const coverageLimits = data?.available === true ? [
     data.history_truncated ? tr("Earlier history has been trimmed by retention or row limits.", "较早历史已按保留期限或记录上限裁剪。") : "",
     data.sample_truncated ? tr("The latest sample exceeded the observation limit; coverage is partial.", "本次采样超出观测上限，覆盖范围不完整。") : "",

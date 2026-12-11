@@ -65,7 +65,7 @@ function networkCard(projection: AgentProjection, resource: ResourceProjection, 
   const usageGuards = asArray(remote.daily_usage_guards);
   const remoteServers = asArray(session.remote_servers);
   const path = networkPathTotals(analysis.data);
-  const value = (amount: number) => analysis.ready ? formatBytes(amount) : "—";
+  const value = (amount: number, points: readonly unknown[]) => analysis.ready && points.length ? formatBytes(amount) : "—";
   const coverageText = analysis.ready && path.local > 0
     ? new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(path.attributionCoverage)
     : tr("waiting", "等待采样");
@@ -75,7 +75,7 @@ function networkCard(projection: AgentProjection, resource: ResourceProjection, 
     : analysis.loading
       ? tr("Updating today", "正在更新今日")
       : tr("Today", "今日");
-  return `<button class="resource-card resource-card--network resource-card--${escapeHtml(resource.status)}" type="button" data-resource-id="network"><div class="resource-card__heading"><span class="resource-card__identity"><span class="resource-card__state source-state source-state--${escapeHtml(resource.status)}" aria-hidden="true"></span><p>${tr("Network", "网络")}</p></span><span class="pill pill--${analysis.error ? "degraded" : "healthy"}">${scopeLabel}</span></div><div class="network-overview__metrics"><span><small>${tr("VPS billing", "VPS 账单量")}</small><strong>${value(path.billed)}</strong></span><span><small>${tr("Local Mihomo", "本机 Mihomo")}</small><strong>${value(path.local)}</strong></span><span><small>${tr("Proxy route", "代理路径")}</small><strong>${value(path.proxy)}</strong></span></div>${guards ? `<div class="usage-guards"><small>${tr("Daily billing checks", "每日账单检测")}</small><div>${guards}</div></div>` : ""}<div class="network-overview__footer"><span>${tr("Coverage", "归因覆盖率")} ${coverageText}</span><span>${remoteServers.length} ${tr("remote hosts", "台远端主机")} · ${sourceSummary(resource)}</span><span>${tr("Details", "详情")} →</span></div></button>`;
+  return `<button class="resource-card resource-card--network resource-card--${escapeHtml(resource.status)}" type="button" data-resource-id="network"><div class="resource-card__heading"><span class="resource-card__identity"><span class="resource-card__state source-state source-state--${escapeHtml(resource.status)}" aria-hidden="true"></span><p>${tr("Network", "网络")}</p></span><span class="pill pill--${analysis.error ? "degraded" : "healthy"}">${scopeLabel}</span></div><div class="network-overview__metrics"><span><small>${tr("VPS billing", "VPS 账单量")}</small><strong>${value(path.billed, analysis.data.vpsPoints)}</strong></span><span><small>${tr("Local Mihomo", "本机 Mihomo")}</small><strong>${value(path.local, analysis.data.localPoints)}</strong></span><span><small>${tr("Proxy route", "代理路径")}</small><strong>${value(path.proxy, analysis.data.routePoints)}</strong></span></div>${guards ? `<div class="usage-guards"><small>${tr("Daily billing checks", "每日账单检测")}</small><div>${guards}</div></div>` : ""}<div class="network-overview__footer"><span>${tr("Coverage", "归因覆盖率")} ${coverageText}</span><span>${remoteServers.length} ${tr("remote hosts", "台远端主机")} · ${sourceSummary(resource)}</span><span>${tr("Details", "详情")} →</span></div></button>`;
 }
 
 function aiUsageCard(projection: AgentProjection, resource: ResourceProjection): string {

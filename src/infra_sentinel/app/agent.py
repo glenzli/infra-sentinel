@@ -13,6 +13,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -49,6 +50,7 @@ from infra_sentinel.platform.process_lock import acquire_process_lock
 from infra_sentinel.platform.host_process import process_is_running
 from infra_sentinel.resources.facilities.observer import FacilityMonitor
 from infra_sentinel.core.projection import build_infra_projection
+from infra_sentinel.metrics.codex_ledger import CodexLedgerStore
 from infra_sentinel.metrics.pipeline import MetricPipeline
 from infra_sentinel.metrics.query import (
     BUCKET_SECONDS,
@@ -59,11 +61,12 @@ from infra_sentinel.metrics.query import (
     execute_metric_query,
 )
 from infra_sentinel.metrics.store import MetricStore
-from infra_sentinel.metrics.usage_receipts import UsageReceiptStore
+from infra_sentinel.metrics.usage_receipts import UsageReceiptConflict, UsageReceiptStore
 from infra_sentinel.metrics.diagnostics import DiagnosticStore
 from infra_sentinel.resources.network.mihomo import (
     MIHOMO_SAMPLE_SCHEMA,
     MihomoApiClient,
+    MihomoControllerUnavailable,
     MihomoTrafficTracker,
     classify_host,
     classify_route,
@@ -310,14 +313,19 @@ def collect_mihomo_or_unavailable(
         return collect_interval(client, tracker, duration_seconds), True
     except Exception as error:
         unsupported = getattr(client, "local_controller_supported", True) is False
-        if not unsupported:
+        missing_controller = isinstance(error, MihomoControllerUnavailable)
+        if not unsupported and not missing_controller:
             logger.warning("Mihomo sample unavailable: %s", error)
+        previous_epoch = getattr(tracker, "previous_epoch", None)
+        if last_success_at is None and previous_epoch is not None:
+            last_success_at = iso_now(previous_epoch)
         return {
             "timestamp": iso_now(),
             "epoch": time.time(),
             "observed_seconds": 0.0,
             "interval_kind": "unavailable",
-            "mihomo_status": "unsupported" if unsupported else "error",
+            "mihomo_status": "unsupported" if unsupported else "unavailable" if missing_controller else "error",
+            "mihomo_reason": "controller_missing" if missing_controller else "platform_unsupported" if unsupported else "sample_failed",
             "mihomo_last_success_at": last_success_at,
         }, False
 
@@ -548,7 +556,7 @@ def build_projection_state(
         "observed_seconds": sample["observed_seconds"],
         "interval_kind": sample.get("interval_kind", "realtime"),
         "level": level,
-        "busiest_service": busiest_service(sample) if sample.get("mihomo_status") not in {"error", "unsupported"} else None,
+        "busiest_service": busiest_service(sample) if sample.get("mihomo_status", "ok") == "ok" else None,
         "alert_group": {"id": "mihomo", "label": "Mihomo"},
         "windows": {"warning": warning, "critical": critical},
         "mihomo": {
@@ -721,11 +729,14 @@ def apply_agent_commands(
         if command.type == "ai.usage.receipt.record":
             try:
                 result = UsageReceiptStore(config.state_dir).record(command.payload)
-                complete_command(command, status="ok", payload=result)
+            except UsageReceiptConflict as exc:
+                complete_command(command, status="rejected", message=str(exc), payload={"reason": "identity_conflict"})
             except ValueError as exc:
                 complete_command(command, status="rejected", message=str(exc))
             except Exception:
-                complete_command(command, status="error", message="usage receipt could not be recorded; retry the same event identity")
+                complete_command(command, status="error", message="usage receipt state could not be confirmed; retry the same event identity")
+            else:
+                complete_command(command, status="ok", payload=result)
             continue
         if command.type == "configuration.update":
             try:
@@ -943,17 +954,22 @@ def main() -> int:
     mode.add_argument("--diagnostics", action="store_true", help="只读查询诊断历史并输出 JSON")
     mode.add_argument("--codex-telemetry", choices=("enable", "disable", "status"), help="配置本机 Codex 请求遥测")
     mode.add_argument("--record-cli-usage", type=Path, metavar="JSON_FILE", help="提交尚未由其他来源统计的 CLI 最小 Token 用量回执；- 表示标准输入")
+    mode.add_argument("--cli-usage", nargs=argparse.REMAINDER, metavar="ARGS", help="提交或查询隔离运行的用量回执；--cli-usage --help 查看选项")
     parser.add_argument("--diagnostics-query", metavar="JSON", help="诊断查询条件，仅与 --diagnostics 一起使用")
     args = parser.parse_args()
     if args.diagnostics_query is not None and not args.diagnostics:
         parser.error("--diagnostics-query requires --diagnostics")
     try:
         config_path = args.config or default_config_path()
-        if args.record_cli_usage is not None:
+        if args.record_cli_usage is not None or args.cli_usage is not None:
             from infra_sentinel.cli.usage_receipts import main as receipt_main
-            receipt_args = ["--receipt", str(args.record_cli_usage)]
+            receipt_args = []
             if args.config is not None:
                 receipt_args.extend(["--config", str(args.config)])
+            if args.cli_usage is not None:
+                receipt_args.extend(args.cli_usage)
+            else:
+                receipt_args.extend(["--receipt", str(args.record_cli_usage)])
             return receipt_main(receipt_args)
         if args.codex_telemetry is not None:
             from infra_sentinel.cli.codex_telemetry import run_action, telemetry_state_directory
@@ -1009,15 +1025,17 @@ def main() -> int:
             raise RuntimeError("另一个监控实例已经在运行")
         metric_store = MetricStore(config.state_dir)
         diagnostic_store = DiagnosticStore(config.state_dir / "diagnostics.sqlite3")
-        codex_migration = prepare_codex_jsonl_migration(
-            config.state_dir,
-            metric_store,
-            now=datetime.now().astimezone(),
-        )
-        if codex_migration.get("status") == "blocked":
-            logger.warning("Codex JSONL history migration=%s", codex_migration)
-        elif codex_migration.get("status") != "current":
-            logger.info("Codex JSONL history migration=%s", codex_migration)
+        try:
+            codex_migration = prepare_codex_jsonl_migration(
+                config.state_dir, metric_store, now=datetime.now().astimezone(),
+            )
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logger.warning("Codex checkpoint migration unavailable (%s)", type(error).__name__)
+        else:
+            if codex_migration.get("status") == "blocked":
+                logger.warning("Codex JSONL history migration=%s", codex_migration)
+            elif codex_migration.get("status") != "current":
+                logger.info("Codex JSONL history migration=%s", codex_migration)
         collector_registry = network_collector_registry(
             (server.id, server.estimation.billing_mode) for server in config.remote_servers
         )
@@ -1029,7 +1047,7 @@ def main() -> int:
             desktop_database_finder=lambda: discover_opencode_desktop_database(config.integrations.opencode_database),
         ))
         collector_registry.register(CodexUsageCollector(
-            ledger_path=config.state_dir / "codex-rollout-ledger.json",
+            checkpoint=CodexLedgerStore(config.state_dir),
             pricing_catalog=pricing_catalog,
             telemetry_details=codex_telemetry.details,
         ))

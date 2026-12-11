@@ -14,6 +14,7 @@ replay the same events.
 
 from __future__ import annotations
 
+from collections.abc import Container
 from dataclasses import dataclass, field
 from datetime import date, datetime, tzinfo
 import hashlib
@@ -243,6 +244,25 @@ class LedgerUpdate:
     scanned_bytes: int
     partial: bool
     metadata_changed: bool = False
+    changed_files: frozenset[str] = frozenset()
+    changed_days: frozenset[str] = frozenset()
+    changed_hours: frozenset[str] = frozenset()
+    removed_hours: frozenset[str] = frozenset()
+    added_fingerprints: frozenset[str] = frozenset()
+
+
+class _NewFingerprints:
+    """Stage seen keys against an exact index until a source read succeeds."""
+
+    def __init__(self, prior: Container[str]) -> None:
+        self.prior = prior
+        self.added: set[str] = set()
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.added or key in self.prior
+
+    def add(self, key: str) -> None:
+        self.added.add(key)
 
 
 @dataclass(frozen=True)
@@ -301,6 +321,7 @@ class CodexRolloutLedger:
     updated_at: str | None = None
     rebuilt_at: str | None = None
     partial: bool = False
+    checkpoint_revision: int | None = field(default=None, compare=False, repr=False)
 
     def as_payload(self) -> dict[str, Any]:
         return {
@@ -536,16 +557,18 @@ def update_codex_rollout_ledger(
     timezone: tzinfo,
     now: datetime,
     max_scan_bytes: int | None = MAX_LEDGER_SCAN_BYTES,
+    dedup_lookup: Container[str] | None = None,
 ) -> LedgerUpdate:
     """Ingest append-only rollout tails into a durable aggregate ledger."""
     readable_roots = discover_codex_rollout_roots(roots)
     current_day = now.astimezone(timezone).date().isoformat()
-    ledger.hours = {
-        hour: usage
-        for hour, usage in ledger.hours.items()
-        if datetime.fromtimestamp(int(hour), tz=timezone).date().isoformat() == current_day
-    }
-    candidates: dict[str, tuple[int, int, Path, RolloutIdentity]] = {}
+    removed_hours = frozenset(
+        hour for hour in ledger.hours
+        if datetime.fromtimestamp(int(hour), tz=timezone).date().isoformat() != current_day
+    )
+    for hour in removed_hours:
+        del ledger.hours[hour]
+    candidates: dict[str, tuple[int, int, Path]] = {}
     for root in readable_roots:
         try:
             for path in root.rglob("*.jsonl"):
@@ -555,7 +578,7 @@ def update_codex_rollout_ledger(
                     continue
                 marker = _ledger_file_marker(path)
                 current = candidates.get(marker)
-                candidate = (stat.st_size, stat.st_mtime_ns, path, _rollout_identity(path))
+                candidate = (stat.st_size, stat.st_mtime_ns, path)
                 if current is None or candidate[:2] > current[:2]:
                     candidates[marker] = candidate
         except OSError:
@@ -565,7 +588,11 @@ def update_codex_rollout_ledger(
     scanned_bytes = 0
     partial = False
     metadata_changed = False
-    for marker, (size, modified, path, identity) in sorted(
+    changed_files: set[str] = set()
+    changed_days: set[str] = set()
+    changed_hours: set[str] = set()
+    fingerprints = _NewFingerprints(ledger.dedup_keys if dedup_lookup is None else dedup_lookup)
+    for marker, (size, modified, path) in sorted(
         candidates.items(), key=lambda item: (item[1][1], item[0]),
     ):
         entry = ledger.files.get(marker, {})
@@ -579,6 +606,7 @@ def update_codex_rollout_ledger(
             if entry.get("source") == "user" and not entry.get("parent"):
                 entry["timing_backfill"] = {"offset": 0, "state": {}}
             ledger.files[marker] = entry
+            changed_files.add(marker)
             metadata_changed = True
         if size == offset:
             continue
@@ -588,40 +616,53 @@ def update_codex_rollout_ledger(
         budget = size - offset if remaining is None else remaining
         consumed, next_entry, file_increments, exhausted = _ingest_ledger_file_tail(
             path, offset, budget, entry, timezone=timezone,
-            identity=identity,
-            seen_dedup_keys=ledger.dedup_keys,
+            identity=_rollout_identity(path), seen_dedup_keys=fingerprints,
         )
-        ledger.files[marker] = {**next_entry, "offset": consumed, "modified": modified, "incomplete": exhausted}
+        next_entry = {**next_entry, "offset": consumed, "modified": modified, "incomplete": exhausted}
+        if next_entry != entry:
+            ledger.files[marker] = next_entry
+            changed_files.add(marker)
         used = max(0, consumed - offset)
         scanned_bytes += used
         if remaining is not None:
             remaining -= used
         for increment in file_increments:
             _add_ledger_increment(ledger, increment, current_day=current_day)
+            changed_days.add(increment.day)
             if increment.usage["total_tokens"] > 0:
                 increments.append(increment)
+                if increment.day == current_day:
+                    changed_hours.add(_increment_hour(increment))
         partial = partial or exhausted
-    metadata_changed = _backfill_model_timings(
+    backfilled = _backfill_model_timings(
         candidates, ledger, timezone=timezone, max_scan_bytes=max_scan_bytes,
-    ) or metadata_changed
+    )
+    changed_files.update(backfilled)
+    metadata_changed = bool(backfilled) or metadata_changed
     if scanned_bytes or metadata_changed:
         ledger.updated_at = now.astimezone().isoformat(timespec="seconds")
     ledger.partial = partial or any(bool(entry.get("incomplete")) for entry in ledger.files.values())
-    return LedgerUpdate(tuple(increments), scanned_bytes, ledger.partial, metadata_changed)
+    if dedup_lookup is None:
+        ledger.dedup_keys.update(fingerprints.added)
+    return LedgerUpdate(
+        tuple(increments), scanned_bytes, ledger.partial, metadata_changed,
+        frozenset(changed_files), frozenset(changed_days), frozenset(changed_hours),
+        removed_hours, frozenset(fingerprints.added),
+    )
 
 
 def _backfill_model_timings(
-    candidates: dict[str, tuple[int, int, Path, RolloutIdentity]], ledger: CodexRolloutLedger,
+    candidates: dict[str, tuple[int, int, Path]], ledger: CodexRolloutLedger,
     *, timezone: tzinfo, max_scan_bytes: int | None,
-) -> bool:
+) -> set[str]:
     """Resume a bounded metadata-only pass over old checkpoints, newest files first.
 
     The accounting offset, token aggregates and dedup keys are never replayed or
     changed. Separate scan state lets large logs continue across Agent restarts.
     """
     remaining = max_scan_bytes
-    changed = False
-    for marker, (size, _, path, identity) in sorted(candidates.items(), key=lambda item: item[1][1], reverse=True):
+    changed: set[str] = set()
+    for marker, (size, _, path) in sorted(candidates.items(), key=lambda item: item[1][1], reverse=True):
         entry = ledger.files.get(marker, {})
         backfill = entry.get("timing_backfill")
         if not isinstance(backfill, dict):
@@ -633,11 +674,11 @@ def _backfill_model_timings(
         budget = target - offset if remaining is None else min(target - offset, remaining)
         if budget <= 0:
             entry.pop("timing_backfill", None)
-            changed = True
+            changed.add(marker)
             continue
         consumed, state, _, _ = _ingest_ledger_file_tail(
             path, offset, budget, backfill.get("state", {}), timezone=timezone,
-            identity=identity, seen_dedup_keys=set(), timing_only=True,
+            identity=_rollout_identity(path), seen_dedup_keys=set(), timing_only=True,
         )
         used = max(0, consumed - offset)
         if remaining is not None:
@@ -654,7 +695,7 @@ def _backfill_model_timings(
             entry.pop("timing_backfill", None)
         else:
             entry["timing_backfill"] = {"offset": consumed, "state": state}
-        changed = changed or used > 0 or consumed >= target
+        changed.add(marker)
     return changed
 
 
@@ -666,10 +707,11 @@ def _ingest_ledger_file_tail(
     *,
     timezone: tzinfo,
     identity: RolloutIdentity,
-    seen_dedup_keys: set[str],
+    seen_dedup_keys: set[str] | _NewFingerprints,
     timing_only: bool = False,
 ) -> tuple[int, dict[str, Any], list[LedgerIncrement], bool]:
     state = _parse_state_from_payload(stored, identity)
+    fingerprints = _NewFingerprints(seen_dedup_keys)
     observations: list[LedgerIncrement] = []
     exhausted = False
     position = offset
@@ -710,7 +752,7 @@ def _ingest_ledger_file_tail(
                 if timing_only and record.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
                     continue
                 event = _consume_rollout_record(
-                    record, state, seen_dedup_keys=seen_dedup_keys,
+                    record, state, seen_dedup_keys=fingerprints,
                     file_scope=identity.session, timezone=timezone,
                 )
                 if event is not None:
@@ -729,6 +771,8 @@ def _ingest_ledger_file_tail(
                     ))
     except OSError:
         return offset, _ledger_file_from_payload(stored), [], True
+    for key in fingerprints.added:
+        seen_dedup_keys.add(key)
     entry = _parse_state_as_payload(state)
     if "timing_backfill" in stored:
         entry["timing_backfill"] = stored["timing_backfill"]
@@ -737,6 +781,10 @@ def _ingest_ledger_file_tail(
     except OSError:
         more_bytes = True
     return position, entry, observations, exhausted or (remaining <= 0 and more_bytes)
+
+
+def _increment_hour(increment: LedgerIncrement) -> str:
+    return str(int(increment.epoch // 3_600) * 3_600)
 
 
 def _add_ledger_increment(
@@ -756,7 +804,7 @@ def _add_ledger_increment(
     day.composition.add(increment.model, increment.usage)
     day.source_tokens[increment.source] = day.source_tokens.get(increment.source, 0) + increment.usage["total_tokens"]
     if increment.day == current_day:
-        hour_key = str(int(increment.epoch // 3_600) * 3_600)
+        hour_key = _increment_hour(increment)
         hour = ledger.hours.setdefault(hour_key, RolloutAuditDay())
         hour.token_records += 1
         hour.composition.add(increment.model, increment.usage)
@@ -818,7 +866,7 @@ def _consume_rollout_record(
     record: dict[str, Any],
     state: RolloutParseState,
     *,
-    seen_dedup_keys: set[str],
+    seen_dedup_keys: set[str] | _NewFingerprints,
     file_scope: str,
     timezone: tzinfo,
 ) -> ParsedTokenEvent | None:
@@ -968,9 +1016,10 @@ def _consume_rollout_record(
     scope = state.parent or state.session or file_scope
     dedup_key = _scoped_token_dedup_key(scope, state.model, total, usage, event_epoch)
     inherited = dedup_key in seen_dedup_keys
-    seen_dedup_keys.add(dedup_key)
     if inherited:
         usage = _zero_usage()
+    else:
+        seen_dedup_keys.add(dedup_key)
     return ParsedTokenEvent(
         effective_epoch, state.model, state.source, usage,
         duplicate=duplicate, inherited=inherited, reset=reset,

@@ -2,9 +2,9 @@
 
 **中文** · [English](#english)
 
-当前源码版本：[2.3.0](docs/releases/v2.3.0.md)。已发布安装包按平台分别维护：
+当前源码版本为 [2.4.0](docs/releases/v2.4.0.md)。安装包按平台分别发布。
 
-macOS 稳定版：[2.3.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.3.0) · Windows 预览版：[2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [更新日志](CHANGELOG.md)
+macOS 稳定版 [2.4.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) · Windows 预览版 [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [更新日志](CHANGELOG.md)
 
 Infra Sentinel 是一个本地桌面监控工具，用于查看网络流量、AI 客户端用量、本机资源、远端主机和服务状态。各类数据按来源和单位分别展示。
 
@@ -48,6 +48,8 @@ Codex 用量从本机 rollout JSONL 中读取每次请求的 `last_token_usage` 
 
 不落常规会话或使用临时状态目录的 Codex / AGY CLI 调用，以及尚未被其他来源统计的 Claude Code 调用，可由外层运行器提交[最小数字用量回执](docs/cli-usage-receipts.md)。回执独立记账，按稳定尝试编号去重，重启后保留；只保存模型、完成时间、计数和哈希编号。Claude Code 提供新会话终态的逐模型计数转换，包含缓存读取与写入，保留原生模型名，并使用独立的 API 参考价；缓存写入缺少有效期费率时保留未估价。此入口需要运行器显式接入，不自动发现调用，也不要重复提交已有来源记录的调用；不依赖遥测，不推算速度。
 
+隔离的 Codex app-server 和 AGY 运行可在结束时调用[原生回执入口](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy)。运行器传入原始完成时间和稳定尝试编号。排队后可按命令编号查询入账、重复或身份冲突结果，命令回执过期后仍可按尝试编号查询账本。
+
 API 参考价目录涵盖 11 家主要厂商的 114 个型号与别名，保留按日期、请求长度和服务价档划分的 183 个价格区间。估价依赖已知型号和适用条件；缺少请求长度、峰谷时段或缓存费率的部分保留未估价。流速诊断不展示不足两个输出 Token 或不足 250 ms 的客户端交付窗口；首 Token 延迟与用量计数独立保留。
 
 回执采用共用的适用日期价格目录。AGY 的已知推理强度后缀会匹配基础模型参考价，例如 `gemini-3.8-flash-high` 对应 `gemini-3.8-flash`；精确变体价目优先，原始模型名保留。缺少必要缓存细分的用量不估价，输出中的推理 Token 不重复相加。
@@ -76,6 +78,8 @@ DSH 与 Antigravity 有有效流式计时时显示客户端流速，并配对同
 
 从旧版本升级时，Agent 会先备份旧 SQLite 和 Codex 检查点，重建当前仍可见的 Codex 历史，再替换旧的 Codex 指标。已记入聚合账本的历史不受后续删除任务影响；其他机器和升级前已删除的任务无法补录。
 
+已有 Codex JSON 账本会导入增量 SQLite 检查点，保留日期、用量、文件偏移与去重标记。原 JSON 留作迁移快照。后续采集只提交本轮变化。
+
 如需核对本机仍可见的 Codex JSONL，可从源码运行只读审计：
 
 ```sh
@@ -89,6 +93,8 @@ PYTHONPATH=src python3 -m infra_sentinel.cli.codex_usage_audit \
 
 诊断历史从启用后开始记录，最多保留 30 天并受条数上限约束。记录仅包含固定原因、级别、来源标识和观测时间，不保存原始错误、任务内容或请求参数，也不自动判定跨资源因果关系。
 
+诊断页汇总所选时间范围内反复出现的 Dev Mesh 采集过期和上游状态页读不到的变化。容量紧张时，优先保留严重事件及其他诊断记录。
+
 其他 Agent 可通过只读 JSON 查询获得同一份记录：
 
 ```sh
@@ -101,7 +107,7 @@ PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --hours 24 --limit 50
 
 Windows x64 用户可从 [2.2.0-beta.1 预发布版](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) 下载安装程序和 SHA-256 校验文件。安装包未签名，包含 Agent 和 WebView2 引导程序；无需另装 Python、Node.js 或 Rust。已知限制见 [Windows 日常版](docs/windows.md)。
 
-从 [2.3.0 Release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.3.0) 下载 Apple Silicon App ZIP 和对应 SHA-256 校验文件。
+从 [GitHub Release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) 或 [GitLab Release](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.4.0) 下载 Apple Silicon App ZIP 和 SHA-256 校验文件。升级时退出旧 App，替换 App 后重新打开。配置和历史保存在应用数据目录。
 
 当前桌面包支持 macOS 13+。预编译 App 使用 ad-hoc 签名，未经 Apple 公证；首次启动如被 macOS 拦截，可右键选择“打开”，或在“系统设置 → 隐私与安全性”中确认。
 
@@ -145,9 +151,9 @@ cd src-tauri && cargo test --offline
 
 [中文](#infra-sentinel)
 
-Current source version: [2.3.0](docs/releases/v2.3.0.md). Published installers are maintained separately for each platform:
+The current source version is [2.4.0](docs/releases/v2.4.0.md). Installers are published separately for each platform.
 
-macOS stable: [2.3.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.3.0) · Windows preview: [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [Changelog](CHANGELOG.md)
+macOS stable [2.4.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) · Windows preview [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [Changelog](CHANGELOG.md)
 
 Infra Sentinel is a local desktop monitor for network traffic, local AI-client usage, host resources, remote hosts, and service status. Each source keeps its own units and accounting method.
 
@@ -180,6 +186,8 @@ Codex usage is calculated from per-request `last_token_usage` increments in loca
 
 Codex/AGY CLI runs without persistent sessions or using temporary state, and otherwise uncollected Claude Code runs, can submit [minimal numeric usage receipts](docs/cli-usage-receipts.md) through their outer runner. A separate ledger deduplicates stable attempt identities across retries and restarts, retaining only model, completion time, counters and hashed identity. The Claude Code adapter converts fresh-session terminal counts per native model, including cache reads and writes, with dedicated dated API references. Cache writes without a known TTL tariff remain unpriced. This requires explicit runner integration; calls are not auto-discovered. Do not resubmit calls already counted by another source. Receipts need no telemetry and do not infer speed.
 
+Outer runners can invoke [native post-run callbacks](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy) for isolated Codex app-server and AGY runs. Use the command ID to check queued delivery and its result. The original attempt ID looks up the durable receipt after the command reply expires.
+
 The API reference catalog covers 114 model IDs and aliases across 11 major providers, with 183 dated or qualified price periods. Estimates require the applicable model, request length and service band; missing context, peak/off-peak or cache tariffs remain unpriced. Stream diagnostics omit client delivery windows below 250 ms or with fewer than two output tokens, independently of first-token latency and token accounting.
 
 Receipts use the shared dated price catalog. Known AGY effort suffixes use a base-model reference when no exact variant price exists: `gemini-3.8-flash-high` maps to `gemini-3.8-flash` while preserving the original name. Missing required cache breakdowns remain unpriced, and reasoning already included in output is not added again.
@@ -208,6 +216,8 @@ The current day is displayed in hourly buckets. Timestamped sources use event ti
 
 When upgrading from the legacy accounting format, the Agent backs up the old SQLite store and Codex checkpoints, rebuilds the Codex history still visible on this machine, and replaces the old Codex metrics. History already captured in the aggregate ledger remains after a task is deleted. Data from other machines and tasks deleted before the upgrade cannot be recovered.
 
+The Agent imports existing Codex JSON ledgers into an incremental SQLite checkpoint, preserving aggregates, file offsets, and exact deduplication. The JSON is retained as a migration snapshot while sampling commits changed records.
+
 To audit the Codex JSONL still visible on this machine:
 
 ```sh
@@ -221,6 +231,8 @@ The overview links to a unified history of collection, network, host, facility, 
 
 History starts when collection is enabled and is bounded by a 30-day retention period and a row cap. Records contain fixed reasons, severity, source identity, and observation time; they exclude raw errors, task content, and request parameters. Concurrent events do not establish causality.
 
+The desktop groups repeated Dev Mesh staleness and unavailable upstream status checks in the selected range. Retention prioritizes critical transitions and other diagnostic events under row pressure.
+
 Local agents can query the same records as read-only JSON:
 
 ```sh
@@ -233,7 +245,7 @@ The packaged `infra-agent --diagnostics` also reads existing state without start
 
 Windows x64 users can download the unsigned installer and SHA-256 checksum from the [2.2.0-beta.1 pre-release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1). It bundles the Agent and WebView2 bootstrapper; Python, Node.js and Rust are not required. See the [Windows notes](docs/windows.md) for preview limits.
 
-Download the Apple Silicon App ZIP and its SHA-256 checksum from the [2.3.0 Release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.3.0).
+Download the Apple Silicon App ZIP and SHA-256 checksum from [GitHub Releases](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) or [GitLab Releases](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.4.0). To upgrade, quit the running app, replace the app bundle and reopen it. Configuration and history live in the application data directory.
 
 The desktop package supports macOS 13+. Prebuilt apps use ad-hoc signing and are not notarized by Apple. Building from source requires Xcode Command Line Tools, Rust, Node.js LTS, Python 3.11+, and PyInstaller:
 

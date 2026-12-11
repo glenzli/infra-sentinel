@@ -36,8 +36,19 @@ def _network_status(level: str, remote: dict[str, Any], sources: Iterable[Source
     # Waiting/baseline is normal startup coverage, not a confirmed failure.
     # The source remains visibly offline in its own row, but must not turn the
     # whole Network resource into a fault before a first aligned sample exists.
-    if any(source.enabled and source.status not in {"ok", "waiting", "baseline"} for source in sources):
-        return "degraded"
+    missing_optional_controller = False
+    online = False
+    for source in sources:
+        if not source.enabled:
+            continue
+        if source.id == "local-mihomo" and source.status == "unavailable" and source.updated_at is None:
+            missing_optional_controller = True
+        elif source.status == "ok":
+            online = True
+        elif source.status not in {"waiting", "baseline"}:
+            return "degraded"
+    if missing_optional_controller and not online:
+        return "starting"
     return "healthy"
 
 
@@ -251,8 +262,9 @@ def build_infra_projection(
     vps = session.get("vps") if isinstance(session.get("vps"), dict) else {}
     local_total = _number(kernel.get("total_bytes"))
     vps_total = _number(vps.get("total_bytes"))
-    mihomo_supported = sample.get("mihomo_status") != "unsupported"
-    mihomo_available = sample.get("mihomo_status") not in {"error", "unsupported"}
+    mihomo_status = sample.get("mihomo_status", "ok")
+    mihomo_supported = mihomo_status != "unsupported"
+    mihomo_available = mihomo_status == "ok"
     daily_usage_guards = remote.get("daily_usage_guards") if isinstance(remote.get("daily_usage_guards"), list) else []
     active_daily_guards = sum(
         1 for guard in daily_usage_guards
@@ -282,7 +294,7 @@ def build_infra_projection(
         kind="network.mihomo",
         resource_id="network",
         enabled=mihomo_supported,
-        status=_collector_status("local-mihomo", "ok" if mihomo_available else "error", collector_runs) if mihomo_supported else "disabled",
+        status=_collector_status("local-mihomo", mihomo_status, collector_runs) if mihomo_supported else "disabled",
         label="Mihomo",
         updated_at=(timestamp if mihomo_available else sample.get("mihomo_last_success_at")) or None,
     )]
@@ -389,6 +401,11 @@ def build_infra_projection(
         "network_diagnostics": {
             "traffic_alert": network_alert,
             "daily_usage_guards": daily_usage_guards,
+            "local_controller": {
+                "status": mihomo_status,
+                "reason": sample.get("mihomo_reason"),
+                "last_observed_at": timestamp if mihomo_available else sample.get("mihomo_last_success_at"),
+            },
         },
         "upstream_status": upstream_state,
         "ai_usage": {"schema": AI_USAGE_SNAPSHOT_SCHEMA, "sources": ai_snapshots, "aggregate": ai_aggregate} if ai_resource else {},

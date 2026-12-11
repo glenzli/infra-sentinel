@@ -1,4 +1,4 @@
-"""One-time, recoverable migration from Codex SQLite deltas to JSONL ledger."""
+"""One-time, recoverable migrations for captured Codex usage."""
 
 from __future__ import annotations
 
@@ -10,17 +10,17 @@ import shutil
 import sqlite3
 from typing import Any, Iterable
 
+from infra_sentinel.metrics.codex_ledger import CHECKPOINT_FILENAME, CodexLedgerStore
 from infra_sentinel.metrics.store import CODEX_JSONL_HISTORY_MIGRATION, MetricStore
 from infra_sentinel.resources.ai.codex_sampling import (
+    LEDGER_SCHEMA,
     discover_codex_rollout_roots,
-    load_codex_rollout_ledger,
     rebuild_codex_rollout_ledger,
-    save_codex_rollout_ledger,
 )
 
 
 BACKUP_DIRECTORY = CODEX_JSONL_HISTORY_MIGRATION
-LEDGER_FILENAME = "codex-rollout-ledger.json"
+LEDGER_FILENAME = CHECKPOINT_FILENAME
 LEGACY_CODEX_FILES = ("codex-usage-day.json", "codex-session-events.json")
 
 
@@ -73,17 +73,19 @@ def prepare_codex_jsonl_migration(
     now: datetime,
 ) -> dict[str, Any]:
     """Build the ledger, back up old state, then remove only old Codex points."""
-    ledger_path = state_dir / LEDGER_FILENAME
-    ledger = load_codex_rollout_ledger(ledger_path)
+    checkpoint = CodexLedgerStore(state_dir)
     current = store.metadata(CODEX_JSONL_HISTORY_MIGRATION)
+    if current is not None and checkpoint.ready():
+        return {"status": "current", "store": current, "ledger": LEDGER_SCHEMA}
+    ledger = checkpoint.open_or_import()
     if current is not None and ledger.rebuilt_at:
-        return {"status": "current", "store": current, "ledger": ledger.as_payload()["schema"]}
+        return {"status": "checkpoint-imported", "store": current, "ledger": LEDGER_SCHEMA}
     readable_roots = discover_codex_rollout_roots(roots)
     if not readable_roots:
         return {"status": "blocked", "reason": "codex-rollout-roots-missing"}
     if not ledger.rebuilt_at:
         ledger = rebuild_codex_rollout_ledger(readable_roots, timezone=now.tzinfo, now=now)
-        save_codex_rollout_ledger(ledger_path, ledger)
+        checkpoint.seed(ledger)
     backup = backup_codex_history(state_dir, store, now=now)
     replacement = store.replace_source_history_once(
         "codex", migration_key=CODEX_JSONL_HISTORY_MIGRATION,

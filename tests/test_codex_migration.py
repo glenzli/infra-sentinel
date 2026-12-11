@@ -19,6 +19,7 @@ from infra_sentinel.app.codex_migration import (  # noqa: E402
     prepare_codex_jsonl_migration,
 )
 from infra_sentinel.core.model import MetricPoint  # noqa: E402
+from infra_sentinel.metrics.codex_ledger import CodexLedgerStore  # noqa: E402
 from infra_sentinel.metrics.store import CODEX_JSONL_HISTORY_MIGRATION, MetricStore  # noqa: E402
 
 
@@ -73,7 +74,8 @@ class CodexMigrationTests(unittest.TestCase):
                 backed_up_codex = int(connection.execute(
                     "SELECT COUNT(*) FROM metric_points WHERE source_id = 'codex'"
                 ).fetchone()[0])
-            ledger_text = (state_dir / LEDGER_FILENAME).read_text(encoding="utf-8")
+            self.assertTrue((state_dir / LEDGER_FILENAME).is_file())
+            ledger_text = json.dumps(CodexLedgerStore(state_dir).load(include_fingerprints=True).as_payload())
 
             self.assertEqual(report["status"], "migrated")
             self.assertEqual(report["ledger_tokens"], 100)

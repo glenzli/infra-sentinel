@@ -55,6 +55,8 @@ MAX_DATABASE_FILES = 512
 MAX_GENERATIONS_PER_DATABASE = 20_000
 MAX_STEPS_PER_DATABASE = 100_000
 MAX_METADATA_BYTES = 256 * 1024
+MAX_ISOLATED_METADATA_BYTES = 2 * 1024 * 1024
+MAX_ISOLATED_SCAN_BYTES = 128 * 1024 * 1024
 
 
 @dataclass
@@ -220,8 +222,8 @@ def _duration_millis(payload: bytes | None) -> float | None:
     return seconds * 1000 + nanos / 1000000
 
 
-def _parse_generation(blob: bytes) -> _Generation | None:
-    if len(blob) > MAX_METADATA_BYTES:
+def _parse_generation(blob: bytes, *, metadata_limit: int = MAX_METADATA_BYTES) -> _Generation | None:
+    if len(blob) > metadata_limit:
         raise ValueError("AntigravityGenerationMetadataTooLarge")
     chat_model = _message_field(blob, 1)
     if chat_model is None:
@@ -229,12 +231,12 @@ def _parse_generation(blob: bytes) -> _Generation | None:
     usage = _message_field(chat_model, 4)
     if usage is None:
         return None
-    # Observed schema: system prompt (#1), fresh input (#2), cache read (#5),
-    # text output (#9), and reasoning (#10).
+    # Native terminal counters corroborate fresh input (#2), cache reads (#5),
+    # reasoning (#9), and output (#9 + #10). Field #1 adds system input.
     totals = _TokenTotals(
         input_tokens=min(2**63 - 1, (_varint_field(usage, 1) or 0) + (_varint_field(usage, 2) or 0)),
-        output_tokens=min(2**63 - 1, _varint_field(usage, 9) or 0),
-        reasoning_tokens=min(2**63 - 1, _varint_field(usage, 10) or 0),
+        output_tokens=min(2**63 - 1, _varint_field(usage, 10) or 0),
+        reasoning_tokens=min(2**63 - 1, _varint_field(usage, 9) or 0),
         cache_read_tokens=min(2**63 - 1, _varint_field(usage, 5) or 0),
         generations=1,
     )
@@ -290,10 +292,13 @@ def _local_day(epoch_millis: int) -> str:
     return datetime.fromtimestamp(epoch_millis / 1_000).astimezone().date().isoformat()
 
 
-def _session_rows(path: Path) -> tuple[list[_Generation], int]:
+def _session_rows(
+    path: Path, *, metadata_limit: int = MAX_METADATA_BYTES, scan_limit: int | None = None,
+) -> tuple[list[_Generation], int]:
     uri = f"{path.resolve().as_uri()}?mode=ro"
     parsed: list[_Generation] = []
     skipped = 0
+    scanned = 0
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         connection.execute("PRAGMA query_only = ON")
         # Current clients may omit ChatStartMetadata.created_at. Their schema
@@ -302,13 +307,16 @@ def _session_rows(path: Path) -> tuple[list[_Generation], int]:
         execution_times: dict[str, int] = {}
         columns = {row[1] for row in connection.execute("PRAGMA table_info(steps)")}
         if "metadata" in columns:
-            for index, (metadata,) in enumerate(connection.execute(
-                "SELECT CASE WHEN length(metadata) <= ? THEN metadata ELSE NULL END "
+            for index, (metadata, size) in enumerate(connection.execute(
+                "SELECT CASE WHEN length(metadata) <= ? THEN metadata ELSE NULL END, length(metadata) "
                 "FROM steps ORDER BY idx LIMIT ?",
-                (MAX_METADATA_BYTES, MAX_STEPS_PER_DATABASE + 1),
+                (metadata_limit, MAX_STEPS_PER_DATABASE + 1),
             )):
                 if index >= MAX_STEPS_PER_DATABASE:
                     raise ValueError("AntigravityStepLimitExceeded")
+                scanned += size if isinstance(size, int) else 0
+                if scan_limit is not None and scanned > scan_limit:
+                    raise ValueError("AntigravityMetadataScanLimitExceeded")
                 if not isinstance(metadata, bytes):
                     continue
                 execution_id = _string_field(metadata, 12)
@@ -318,19 +326,22 @@ def _session_rows(path: Path) -> tuple[list[_Generation], int]:
         cursor = connection.execute(
             "SELECT CASE WHEN length(data) <= ? THEN data ELSE NULL END, length(data) "
             "FROM gen_metadata ORDER BY idx LIMIT ?",
-            (MAX_METADATA_BYTES, MAX_GENERATIONS_PER_DATABASE + 1),
+            (metadata_limit, MAX_GENERATIONS_PER_DATABASE + 1),
         )
         for index, (value, size) in enumerate(cursor, start=1):
             if index > MAX_GENERATIONS_PER_DATABASE:
                 raise ValueError("AntigravityGenerationLimitExceeded")
             if not isinstance(size, int) or size < 0:
                 raise ValueError("AntigravityGenerationMetadataInvalid")
-            if size > MAX_METADATA_BYTES:
+            scanned += size
+            if scan_limit is not None and scanned > scan_limit:
+                raise ValueError("AntigravityMetadataScanLimitExceeded")
+            if size > metadata_limit:
                 skipped += 1
                 continue
             if not isinstance(value, bytes):
                 raise ValueError("AntigravityGenerationMetadataInvalid")
-            generation = _parse_generation(value)
+            generation = _parse_generation(value, metadata_limit=metadata_limit)
             if generation is not None:
                 if generation.timestamp_millis is None:
                     generation = replace(generation, timestamp_millis=execution_times.get(_string_field(value, 4) or ""))
@@ -420,6 +431,40 @@ def read_antigravity_history(directories: tuple[Path, ...]) -> AntigravityHistor
 def read_antigravity_cli_history(directory: Path) -> AntigravityHistory:
     """Compatibility entrypoint for the former one-store collector."""
     return read_antigravity_history((directory,))
+
+
+def isolated_antigravity_usage(
+    database: Path, *, started_ms: int, completed_ms: int,
+) -> tuple[str | None, dict[str, int]]:
+    """Read one caller-verified fresh, completed conversation for a receipt."""
+    if not database.is_file() or started_ms >= completed_ms:
+        raise ValueError("an existing AGY conversation and a valid execution window are required")
+    rows, skipped = _session_rows(database, metadata_limit=MAX_ISOLATED_METADATA_BYTES, scan_limit=MAX_ISOLATED_SCAN_BYTES)
+    if skipped or not rows:
+        raise ValueError("AGY conversation has no complete usage evidence")
+    seen: dict[str, _Generation] = {}
+    models: set[str | None] = set()
+    totals = _TokenTotals()
+    for row in rows:
+        if not row.response_id or row.timestamp_millis is None or not started_ms <= row.timestamp_millis <= completed_ms:
+            raise ValueError("AGY generation lacks a response identity or falls outside this run")
+        previous = seen.get(row.response_id)
+        if previous is not None:
+            if (row.model, row.timestamp_millis, row.totals) != (previous.model, previous.timestamp_millis, previous.totals):
+                raise ValueError("AGY response identity has conflicting native usage")
+            continue
+        seen[row.response_id] = row
+        models.add(row.model or None)
+        totals.add(row.totals)
+    if len(models) != 1:
+        raise ValueError("AGY usage cannot be attributed to one model")
+    return models.pop(), {
+        "input_tokens": totals.input_tokens + totals.cache_read_tokens,
+        "cached_input_tokens": totals.cache_read_tokens,
+        "output_tokens": totals.output_tokens + totals.reasoning_tokens,
+        "reasoning_output_tokens": totals.reasoning_tokens,
+        "total_tokens": totals.total_tokens,
+    }
 
 
 def _iso_now(epoch: float) -> str:

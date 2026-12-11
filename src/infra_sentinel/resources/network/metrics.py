@@ -59,7 +59,7 @@ def _point(
 
 def local_sample_metrics(sample: dict[str, Any]) -> list[MetricPoint]:
     """Convert one exact Mihomo interval into aggregate canonical metrics."""
-    if sample.get("mihomo_status") in {"error", "unsupported"}:
+    if sample.get("mihomo_status", "ok") != "ok":
         return []
     timestamp = str(sample.get("timestamp") or "")
     epoch = sample.get("epoch", 0)
@@ -250,6 +250,8 @@ def network_collector_registry(servers: Iterable[tuple[str, str]]) -> CollectorR
             if context.local_sample.get("mihomo_status") == "unsupported"
             else Collection(status="error")
             if context.local_sample.get("mihomo_status") == "error"
+            else Collection(status="unavailable")
+            if context.local_sample.get("mihomo_status") == "unavailable"
             else local_sample_metrics(context.local_sample)
         ),
     )]

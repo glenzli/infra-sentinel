@@ -113,6 +113,63 @@ Claude Code also accepts `coverage: uncollected` for sessions the caller has
 verified are not already counted. These fields are caller assertions, not
 filesystem or operating-system isolation audits.
 
+## Post-run callbacks for Codex app-server and AGY
+
+Call the receipt CLI from the outer runner after a fresh, isolated run has
+completed. Save the stable attempt ID and original timestamps in the runner
+so a delivery retry can use the same inputs. Timeouts and runs with incomplete
+evidence can still be reviewed for a counts-only receipt separately.
+
+```sh
+infra-sentinel-cli-usage --codex-app-server "$capture" --isolated \
+  --thread-id "$thread_id" --turn-id "$turn_id" --model "$requested_model" \
+  --attempt-id "$attempt_id" --completed-at "$completed_at" --wait-seconds 0
+
+infra-sentinel-cli-usage --agy-conversation-db "$conversation_db" --isolated \
+  --started-at "$started_at" --completed-at "$completed_at" \
+  --attempt-id "$attempt_id" --wait-seconds 0
+```
+
+The packaged equivalent is `infra-agent --cli-usage` followed by the same
+arguments. The Codex adapter requires the exact thread and turn, a native
+terminal, and agreement between cumulative changes and `last` counts. A
+native failed or interrupted terminal can carry verified usage.
+An unchanged cumulative snapshot contributes nothing. A resumed thread,
+reroute, or disagreeing positive delta requires separate review.
+
+For AGY, pass one conversation database from the fresh run and its original
+start and completion times. The runner confirms successful completion before
+calling. The adapter reads bounded generation metadata, checks that each usage-bearing
+generation falls inside the run, deduplicates matching response identities, and
+requires usage attributable to a single model. Use `--model` for the requested ID when
+the native records do not report one. Only normalized counts and receipt
+provenance enter the Agent queue.
+
+AGY receipts include system, fresh and cached input from generation metadata.
+Output includes text and thinking. The CLI's terminal summary can have a
+different input scope, so its `total_tokens` is not used for database receipts.
+
+When a submission returns `queued`, the runner can check it later:
+
+```sh
+infra-sentinel-cli-usage --check-command "$command_id"
+```
+
+`queued` means the Agent has a pending command. `ok` carries `recorded` or
+`duplicate`. A `rejected` acknowledgement with `payload.reason` set to
+`identity_conflict` means the same attempt ID was already recorded with
+different receipt contents. `unknown` means the result is absent or has expired.
+Replay the original submission with the same attempt ID to obtain a fresh
+acknowledgement. Transport results expire after the normal one-hour grace period.
+
+The durable ledger can also be checked by the original attempt ID, even after
+the command reply expires. This read reports the accepted model, completion
+time, and total counts when an entry exists.
+
+```sh
+infra-sentinel-cli-usage --check-attempt "$attempt_id" --client codex
+```
+
 ## Claude Code native terminal adapter
 
 An outer runner can pass the final native stream-JSON `type: result` object to:

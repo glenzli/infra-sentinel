@@ -16,7 +16,7 @@ export interface DiagnosticsAnalysisSnapshot {
   currentPanelOpen: boolean;
 }
 
-type QueryPayload = { since_epoch?: number; until_epoch: number; category?: DiagnosticCategory; limit: number };
+type QueryPayload = { since_epoch?: number; until_epoch: number; category?: DiagnosticCategory; limit: number; group_repeats: boolean };
 type DiagnosticQuery = (payload: QueryPayload) => Promise<DiagnosticsProjection>;
 type CacheEntry = { fetchedAt: number; revision: string; data: DiagnosticsProjection };
 type Attempt = { at: number; revision: string };
@@ -43,6 +43,7 @@ function queryPayload(range: DiagnosticsTimeRange, category: DiagnosticsCategory
     until_epoch: now,
     ...(category === "all" ? {} : { category }),
     limit: 200,
+    group_repeats: true,
   };
 }
 

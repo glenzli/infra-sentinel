@@ -65,6 +65,21 @@ class InfraProjectionTests(unittest.TestCase):
         self.assertEqual(projection["overall"]["status"], "healthy")
         self.assertNotIn("local-mihomo", {item["source_id"] for item in projection["metrics"]})
 
+    def test_absent_optional_mihomo_preserves_healthy_remote_coverage(self) -> None:
+        local = {**sample(), "mihomo_status": "unavailable", "mihomo_reason": "controller_missing"}
+        remote = {"enabled": True, "status": "ok", "servers": [{
+            "id": "primary", "vps": {"enabled": True, "status": "ok"},
+        }]}
+        session = {"kernel": {"total_bytes": 100}, "vps": {"total_bytes": 250}}
+        value = build_infra_projection(local, session, remote, "none")
+        self.assertEqual(value["network_diagnostics"]["local_controller"]["reason"], "controller_missing")
+        self.assertEqual(value["sources"][0]["status"], "unavailable")
+        self.assertEqual(value["resources"][0]["status"], "healthy")
+        self.assertEqual(value["resources"][0]["primary_value"], 250)
+        self.assertNotIn("local-mihomo", {point["source_id"] for point in value["metrics"]})
+        outage = build_infra_projection({**local, "mihomo_last_success_at": "2026-08-08T09:55:00+08:00"}, session, remote, "none")
+        self.assertEqual(outage["resources"][0]["status"], "degraded")
+
     def test_local_network_projection_preserves_exact_counter(self) -> None:
         projection = build_infra_projection(
             sample(),

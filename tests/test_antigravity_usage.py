@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
+from io import StringIO
+import json
 from pathlib import Path
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.core.collectors import CollectorContext  # noqa: E402
+from infra_sentinel.cli.usage_receipts import main as usage_main  # noqa: E402
 from infra_sentinel.resources.ai.antigravity import (  # noqa: E402
     AntigravityUsageCollector,
     MAX_METADATA_BYTES,
@@ -60,8 +64,8 @@ def _generation(
         _field_varint(1, system),
         _field_varint(2, input_tokens),
         _field_varint(5, cache_read),
-        _field_varint(9, output_tokens),
-        _field_varint(10, reasoning),
+        _field_varint(9, reasoning),
+        _field_varint(10, output_tokens),
         _field_bytes(11, response_id.encode("utf-8")),
     ))
     chat = _field_bytes(4, usage)
@@ -89,6 +93,37 @@ def _conversation(path: Path, rows: list[bytes]) -> None:
 
 
 class AntigravityUsageTests(unittest.TestCase):
+    def test_isolated_cli_callback_deduplicates_and_rejects_out_of_run_generations(self) -> None:
+        timestamp = int(datetime(2026, 8, 22, 12, tzinfo=timezone.utc).timestamp())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = root / "isolated.db"
+            row = _generation(timestamp_seconds=timestamp, model="gemini-3.7-flash", display=None,
+                              response_id="private-response-id", system=100, input_tokens=200,
+                              cache_read=500, output_tokens=30, reasoning=10)
+            row += _field_bytes(40, b"x" * MAX_METADATA_BYTES)
+            _conversation(database, [row, row])
+            regular = read_antigravity_cli_history(root)
+            self.assertEqual(regular.skipped_metadata_rows, 2)
+            args = ["--state-dir", str(root), "--agy-conversation-db", str(database), "--isolated",
+                    "--attempt-id", "fresh-agy-run-123", "--started-at", "2026-08-22T11:57:00Z",
+                    "--completed-at", "2026-08-22T12:05:00Z", "--wait-seconds", "0"]
+            with patch("sys.stdout", StringIO()) as output:
+                self.assertEqual(usage_main(args), 0)
+            reply = json.loads(output.getvalue())
+            self.assertEqual(reply["status"], "queued")
+            request = next((root / "commands").glob("*.request.json")).read_text()
+            self.assertNotIn("private-response-id", request)
+            self.assertNotIn("fresh-agy-run-123", request)
+            payload = json.loads(request)["payload"]
+            self.assertEqual(payload["model"], "gemini-3.7-flash")
+            self.assertEqual(payload["model_basis"], "reported")
+            self.assertEqual(payload["usage"], {"input_tokens": 800, "cached_input_tokens": 500, "output_tokens": 40,
+                                               "reasoning_output_tokens": 10, "total_tokens": 840})
+            with patch("sys.stdout", StringIO()):
+                self.assertEqual(usage_main([*args, "--started-at", "2026-08-22T12:00:01Z"]), 1)
+            self.assertEqual(len(list((root / "commands").glob("*.request.json"))), 1)
+
     def test_readonly_cli_metadata_recovers_model_and_deduplicates_response(self) -> None:
         timestamp = int(datetime(2026, 8, 22, 12).timestamp())
         with tempfile.TemporaryDirectory() as temporary:

@@ -148,6 +148,9 @@ function consoleControl(facility: FacilityProjection, compact = false): string {
 
 function facilityDiagnostics(facility: FacilityProjection): AttentionDiagnostic[] {
   const diagnostics: AttentionDiagnostic[] = [];
+  const metrics = facility.snapshot?.metrics ?? [];
+  const collecting = metrics.find((metric) => metric.id === "dev_mesh.collection.running")?.value;
+  const successAge = metrics.find((metric) => metric.id === "dev_mesh.collection.last_success_age")?.value;
   if (facility.error_kind) {
     diagnostics.push({
       id: "observation-error",
@@ -163,14 +166,23 @@ function facilityDiagnostics(facility: FacilityProjection): AttentionDiagnostic[
   }
   for (const issue of facility.snapshot?.issues ?? []) {
     if (issue.severity === "info" && facility.status === "healthy") continue;
+    const staleCollection = issue.code === "dev_mesh.collection.stale";
+    const age = typeof successAge === "number" && Number.isFinite(successAge) ? Math.round(successAge) : undefined;
+    let current = tr(`Reported ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`, `报告级别 ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`);
+    if (staleCollection && age !== undefined) {
+      current = tr(`Last successful collection ${age} sec ago`, `上次成功采集距今 ${age} 秒`);
+      if (collecting === true) current += ` · ${tr("Collection in progress", "正在采集")}`;
+    }
     diagnostics.push({
       id: `issue-${issue.code}-${issue.subject_id ?? "facility"}`,
       level: issue.severity === "critical" ? "critical" : issue.severity === "warning" ? "warning" : "info",
       subject: issue.subject_id && issue.subject_id !== "observer" ? issue.subject_id : facility.label,
       title: issueLabel(issue.code),
-      current: tr(`reported ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`, `报告级别 ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`),
+      current,
       basis: issue.code,
-      action: facility.console_url
+      action: staleCollection && facility.console_url
+        ? tr("Check collection duration and workspace errors in Dev Mesh Console.", "到 Dev Mesh Console 检查实际采集耗时和工作区错误。")
+        : facility.console_url
         ? tr("Open this facility's Console to inspect the owning workload and resolve it at the source.", "打开该设施的 Console，检查对应工作负载并从源头处理。")
         : tr("Inspect the owning facility; Sentinel only reads and reports this issue.", "检查对应设施；Sentinel 只读取并展示该问题。"),
     });

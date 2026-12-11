@@ -42,11 +42,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--source-id", help="source identity returned by a previous diagnostic query")
     parser.add_argument("--severity", choices=("info", "warning", "critical"))
     parser.add_argument("--transition", choices=("raised", "changed", "recovered"))
+    parser.add_argument("--group-repeats", action="store_true", help="summarize repeated coverage changes in the selected range")
     parser.add_argument("--limit", type=int, default=50, help="maximum returned events, 1 to 200")
     args = parser.parse_args(argv)
     now = time.time()
     until = args.until if args.until is not None else now
     query: dict[str, object] = {"until_epoch": until, "limit": args.limit}
+    if args.group_repeats:
+        query["group_repeats"] = True
     if args.since is not None:
         query["since_epoch"] = args.since
     else:

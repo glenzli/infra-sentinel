@@ -16,6 +16,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.resources.network.mihomo import (  # noqa: E402
     MihomoApiClient,
+    MihomoControllerUnavailable,
     MihomoTrafficTracker,
     _is_trusted_mihomo_socket,
     classify_host,
@@ -24,6 +25,19 @@ from infra_sentinel.resources.network.mihomo import (  # noqa: E402
     load_tracker,
     save_tracker,
 )
+
+
+class MihomoControllerTests(unittest.TestCase):
+    def test_missing_controller_and_invalid_counters_are_distinct(self) -> None:
+        client = MihomoApiClient()
+        with patch.object(client, "_request", side_effect=MihomoControllerUnavailable()):
+            with self.assertRaises(MihomoControllerUnavailable):
+                client.connections()
+        with patch.object(client, "_request", return_value={"downloadTotal": 0}):
+            with self.assertRaisesRegex(RuntimeError, "累计流量"):
+                client.connections()
+        with patch.object(client, "_request", return_value={"downloadTotal": 0, "uploadTotal": 0}):
+            self.assertEqual(client.connections()["uploadTotal"], 0)
 
 
 def connection(

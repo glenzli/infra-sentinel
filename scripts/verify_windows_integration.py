@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from infra_sentinel.platform.host_process import background_subprocess_options
-from infra_sentinel.resources.ai.codex_sampling import audit_codex_rollout_ledger, discover_codex_rollout_roots, load_codex_rollout_ledger
+from infra_sentinel.metrics.codex_ledger import CodexLedgerStore
+from infra_sentinel.resources.ai.codex_sampling import audit_codex_rollout_ledger, discover_codex_rollout_roots
 from infra_sentinel.resources.facilities.protocols import DEFAULT_ADAPTERS
 from smoke_windows import command, fixture
 from test_facility_protocols import snapshot
@@ -47,7 +48,7 @@ def codex_source(document):
 
 def check_codex(document, roots, state):
     source = codex_source(document)
-    ledger = load_codex_rollout_ledger(state / "codex-rollout-ledger.json")
+    ledger = CodexLedgerStore(state).load()
     audit = audit_codex_rollout_ledger(roots, ledger, timezone=datetime.now().astimezone().tzinfo)
     assert not audit.read_errors, "captured Codex source prefixes are unavailable"
     expected_models = Counter()

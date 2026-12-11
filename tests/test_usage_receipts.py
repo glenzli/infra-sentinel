@@ -20,12 +20,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.app.agent import apply_agent_commands, main as agent_main
-from infra_sentinel.cli.usage_receipts import main as cli_main, submit_receipt
+from infra_sentinel.cli.usage_receipts import main as cli_main, receipt_status, submit_receipt
 from infra_sentinel.core.collectors import CollectorContext, CollectorRegistry, CollectorRun
 from infra_sentinel.core.projection import build_infra_projection
 from infra_sentinel.metrics.usage_receipts import (
     RECEIPT_FILENAME, RECEIPT_SCHEMA, UsageReceiptStore, prepare_receipt, validate_receipt,
 )
+from infra_sentinel.resources.ai.isolated_cli_usage import codex_app_server_usage
 from infra_sentinel.resources.ai.usage_receipts import CliUsageReceiptCollector
 from infra_sentinel.resources.ai.pricing_catalog import bundled_pricing_catalog
 
@@ -45,6 +46,29 @@ def apply(state_dir: Path) -> None:
         SimpleNamespace(state_dir=state_dir), state_dir / "config.toml",
         datetime.now().timestamp(), None, None, logging.getLogger("receipt-tests"),
     )
+
+
+def app_server_capture(*, terminal: str = "completed", wrong_delta: bool = False) -> bytes:
+    def counts(uncached: int, cached: int, output: int, reasoning: int) -> dict:
+        return {"inputTokens": uncached + cached, "cachedInputTokens": cached,
+                "outputTokens": output, "reasoningOutputTokens": reasoning,
+                "totalTokens": uncached + cached + output}
+
+    def update(total: dict, last: dict) -> dict:
+        return {"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "private-thread", "turnId": "private-turn", "tokenUsage": {"total": total, "last": last},
+        }}
+
+    first = counts(100, 30, 40, 20)
+    increment = counts(20, 10, 15, 5)
+    final = counts(120, 40, 55, 25)
+    messages = [
+        {"method": "turn/started", "params": {"threadId": "private-thread", "turn": {"id": "private-turn"}}},
+        {"method": "item/completed", "params": {"threadId": "private-thread", "item": {"text": "private-output"}}},
+        update(first, first), update(first, first), update(final, first if wrong_delta else increment),
+        {"method": "turn/completed", "params": {"threadId": "private-thread", "turn": {"id": "private-turn", "status": terminal}}},
+    ]
+    return "\n".join(json.dumps(message) for message in messages).encode()
 
 
 class UsageReceiptTests(unittest.TestCase):
@@ -304,6 +328,69 @@ class UsageReceiptTests(unittest.TestCase):
             requests = list((root / "commands").glob("*.request.json"))
             self.assertEqual(len(requests), 1)
             self.assertEqual(json.loads(requests[0].read_text())["type"], "ai.usage.receipt.record")
+
+    def test_native_app_server_handoff_and_status_across_retries(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            capture = root / "native.ndjson"
+            capture.write_bytes(app_server_capture())
+            completed = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            arguments = ["--state-dir", str(root), "--wait-seconds", "0", "--codex-app-server", str(capture),
+                         "--isolated", "--attempt-id", "native-attempt-1", "--thread-id", "private-thread",
+                         "--turn-id", "private-turn", "--model", "gpt-6.2-sol", "--completed-at", completed]
+
+            def submit(*extra: str) -> str:
+                output = StringIO()
+                with patch.object(sys, "argv", ["infra-agent", "--cli-usage", *arguments, *extra]), patch("sys.stdout", output):
+                    self.assertEqual(agent_main(), 0)
+                acknowledgement = json.loads(output.getvalue())
+                self.assertEqual(acknowledgement["status"], "queued")
+                return acknowledgement["command_id"]
+
+            command_id = submit()
+            request = next((root / "commands").glob("*.request.json")).read_text()
+            for private_value in ("private-thread", "private-turn", "private-output", "native-attempt-1", str(capture)):
+                self.assertNotIn(private_value, request)
+            self.assertEqual(receipt_status(root, command_id)["status"], "queued")
+            apply(root)
+            output = StringIO()
+            with patch("sys.stdout", output):
+                self.assertEqual(cli_main(["--state-dir", str(root), "--check-command", command_id]), 0)
+            self.assertEqual(json.loads(output.getvalue())["payload"], {"recorded": True, "duplicate": False, "total_tokens": 215})
+            replay_id = submit()
+            conflict_id = submit("--model", "gpt-6.2-astra")
+            apply(root)
+            self.assertTrue(receipt_status(root, replay_id)["payload"]["duplicate"])
+            self.assertEqual(receipt_status(root, conflict_id)["payload"]["reason"], "identity_conflict")
+            self.assertEqual(UsageReceiptStore(root).summary()["daily"][0]["receipts"], 1)
+            (root / "commands" / f"{command_id}.result.json").unlink()
+            self.assertEqual(receipt_status(root, command_id)["status"], "unknown")
+            with patch("sys.stdout", StringIO()) as output:
+                self.assertEqual(cli_main(["--state-dir", str(root), "--check-attempt", "native-attempt-1", "--client", "codex"]), 0)
+            self.assertEqual(json.loads(output.getvalue())["payload"]["total_tokens"], 215)
+            with patch("sys.stdout", StringIO()) as output:
+                self.assertEqual(cli_main(["--state-dir", str(root), "--check-attempt", "native-attempt-1", "--client", "agy"]), 1)
+            self.assertEqual(json.loads(output.getvalue()), {"status": "unknown"})
+
+    def test_app_server_unreconciled_or_unsealed_capture_does_not_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            capture = root / "native.ndjson"
+            args = ["--state-dir", str(root / "state"), "--codex-app-server", str(capture), "--isolated",
+                    "--attempt-id", "native-attempt-2", "--thread-id", "private-thread", "--turn-id", "private-turn",
+                    "--model", "gpt-6.2-sol", "--completed-at", datetime.now(timezone.utc).isoformat()]
+            for contents in (app_server_capture(wrong_delta=True), app_server_capture(terminal="interrupted").rsplit(b"\n", 1)[0]):
+                capture.write_bytes(contents)
+                with patch("sys.stdout", StringIO()) as output:
+                    self.assertEqual(cli_main(args), 1)
+                self.assertNotIn("private", output.getvalue())
+                self.assertFalse((root / "state").exists())
+
+    def test_app_server_native_failure_can_have_reconciled_usage(self) -> None:
+        for terminal in ("failed", "interrupted"):
+            usage = codex_app_server_usage(BytesIO(app_server_capture(terminal=terminal)),
+                                           thread_id="private-thread", turn_id="private-turn")
+            self.assertEqual(usage["total_tokens"], 215)
 
 
 if __name__ == "__main__":

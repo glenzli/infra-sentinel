@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-import json
 from pathlib import Path
+import sqlite3
 import time
 from typing import Any
 
 from infra_sentinel.core.collectors import Collection, CollectorCapability, CollectorContext
 from infra_sentinel.core.model import MetricPoint
+from infra_sentinel.metrics.codex_ledger import CodexLedgerStore
 from infra_sentinel.resources.ai.codex_pricing import estimate_standard_api_cost
 from infra_sentinel.resources.ai.codex_sampling import (
     CodexRolloutLedger,
@@ -86,6 +87,7 @@ class CodexUsageCollector:
         *,
         rollout_roots_finder: Callable[[], tuple[Path, ...]] = discover_codex_rollout_roots,
         ledger_path: Path | None = None,
+        checkpoint: CodexLedgerStore | None = None,
         pricing_catalog: PriceCatalogLookup | None = None,
         clock: Callable[[], float] = time.time,
         poll_seconds: int = CODEX_POLL_SECONDS,
@@ -93,7 +95,8 @@ class CodexUsageCollector:
     ) -> None:
         self._rollout_roots_finder = rollout_roots_finder
         self._ledger_path = ledger_path
-        self._ledger = load_codex_rollout_ledger(ledger_path)
+        self._checkpoint = checkpoint
+        self._ledger: CodexRolloutLedger | None = None
         self._pricing_catalog = pricing_catalog or bundled_pricing_catalog()
         self._clock = clock
         self._poll_seconds = max(1, int(poll_seconds))
@@ -343,10 +346,20 @@ class CodexUsageCollector:
             return Collection(status="unavailable", snapshot=self._snapshot, checked_at=self._checked_at)
         now = datetime.fromtimestamp(epoch).astimezone()
         try:
+            if self._ledger is None:
+                self._ledger = (self._checkpoint.open_or_import() if self._checkpoint is not None
+                                else load_codex_rollout_ledger(self._ledger_path))
             if not self._ledger.rebuilt_at:
                 self._ledger = rebuild_codex_rollout_ledger(roots, timezone=now.tzinfo, now=now)
                 increments: tuple[LedgerIncrement, ...] = ()
-                save_codex_rollout_ledger(self._ledger_path, self._ledger)
+                if self._checkpoint is not None:
+                    self._checkpoint.seed(self._ledger)
+                    self._ledger = self._checkpoint.load()
+                else:
+                    save_codex_rollout_ledger(self._ledger_path, self._ledger)
+            elif self._checkpoint is not None:
+                update = self._checkpoint.scan(self._ledger, roots, timezone=now.tzinfo, now=now)
+                increments = update.increments
             else:
                 update = update_codex_rollout_ledger(roots, self._ledger, timezone=now.tzinfo, now=now)
                 increments = update.increments
@@ -355,7 +368,9 @@ class CodexUsageCollector:
             timestamp = _iso_now(epoch)
             snapshot = self._snapshot_for(self._ledger, timestamp, epoch)
             points = self._points(increments)
-        except (OSError, ValueError, json.JSONDecodeError):
+        except (OSError, ValueError, sqlite3.Error):
+            if self._checkpoint is not None or self._ledger_path is not None:
+                self._ledger = None
             self._snapshot = {**self._snapshot, "available": True, "status": "error", "label": "Codex"}
             return Collection(status="error", snapshot=self._snapshot, checked_at=self._checked_at)
         self._snapshot = snapshot

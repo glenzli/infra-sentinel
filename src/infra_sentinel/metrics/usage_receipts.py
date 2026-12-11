@@ -21,10 +21,15 @@ from typing import Any
 
 RECEIPT_SCHEMA = "infra-sentinel.cli-usage.v1"
 RECEIPT_FILENAME = "cli-usage.sqlite3"
+RECEIPT_CLIENTS = ("codex", "agy", "claude-code")
 MAX_RECEIPT_BYTES = 4096
 MAX_TOKENS = 10**12
 _FIELDS = {"schema", "event_hash", "client", "model", "model_basis", "coverage", "completed_at", "usage"}
 _COUNTS = {"input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"}
+
+
+class UsageReceiptConflict(ValueError):
+    """An already-recorded identity was submitted with different contents."""
 
 
 def validate_receipt(raw: Any, *, now_epoch: float | None = None) -> dict[str, Any]:
@@ -35,7 +40,7 @@ def validate_receipt(raw: Any, *, now_epoch: float | None = None) -> dict[str, A
         raise ValueError("receipt exceeds 4096 bytes")
     if raw["schema"] != RECEIPT_SCHEMA:
         raise ValueError("unsupported CLI usage receipt schema")
-    if raw["client"] not in ("codex", "agy", "claude-code") or raw["model_basis"] not in ("reported", "requested"):
+    if raw["client"] not in RECEIPT_CLIENTS or raw["model_basis"] not in ("reported", "requested"):
         raise ValueError("invalid client or model provenance")
     if raw["coverage"] != "isolated" and not (raw["client"] == "claude-code" and raw["coverage"] == "uncollected"):
         raise ValueError("receipt coverage must exclude usage already counted by another source")
@@ -73,12 +78,17 @@ def prepare_receipt(raw: Any) -> dict[str, Any]:
     """Hash the caller's stable event ID before it enters the command queue."""
     if not isinstance(raw, dict) or "event_id" not in raw or "event_hash" in raw:
         raise ValueError("provide event_id for one stable billable attempt")
-    event_id = raw["event_id"]
+    safe = {key: value for key, value in raw.items() if key != "event_id"}
+    safe["event_hash"] = receipt_event_hash(raw.get("client"), raw["event_id"])
+    return validate_receipt(safe)
+
+
+def receipt_event_hash(client: str, event_id: str) -> str:
+    if client not in RECEIPT_CLIENTS:
+        raise ValueError("invalid receipt client")
     if not isinstance(event_id, str) or not 8 <= len(event_id) <= 128 or not re.fullmatch(r"[A-Za-z0-9_-]+", event_id):
         raise ValueError("event_id must be an opaque 8 to 128 character stable identifier")
-    safe = {key: value for key, value in raw.items() if key != "event_id"}
-    safe["event_hash"] = hashlib.sha256(f"{raw.get('client')}:{event_id}".encode()).hexdigest()
-    return validate_receipt(safe)
+    return hashlib.sha256(f"{client}:{event_id}".encode()).hexdigest()
 
 
 class UsageReceiptStore:
@@ -88,6 +98,24 @@ class UsageReceiptStore:
         self.path = state_dir / RECEIPT_FILENAME
         self._signature: tuple[int, int, str] | None = None
         self._summary: dict[str, Any] = {}
+
+    def lookup(self, client: str, event_id: str) -> dict[str, Any] | None:
+        """Read the durable receipt even after its transport reply has expired."""
+        event_hash = receipt_event_hash(client, event_id)
+        if not self.path.is_file():
+            return None
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            row = connection.execute("""
+                SELECT model, completed_epoch, total_tokens FROM usage_receipts WHERE event_hash = ?
+            """, (event_hash,)).fetchone()
+        if row is None:
+            return None
+        model, completed, total = row
+        return {
+            "recorded": True, "client": client, "model": model, "total_tokens": total,
+            "completed_at": datetime.fromtimestamp(completed, timezone.utc).isoformat(),
+        }
 
     def record(self, raw: Any) -> dict[str, Any]:
         receipt = validate_receipt(raw)
@@ -108,7 +136,7 @@ class UsageReceiptStore:
             existing = connection.execute("SELECT canonical_json FROM usage_receipts WHERE event_hash = ?", (receipt["event_hash"],)).fetchone()
             if existing is not None:
                 if existing[0] != canonical:
-                    raise ValueError("event identity already exists with different usage; no counters changed")
+                    raise UsageReceiptConflict("event identity already exists with different usage; no counters changed")
                 return {"recorded": False, "duplicate": True, "total_tokens": usage["total_tokens"]}
             connection.execute("INSERT INTO usage_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 receipt["event_hash"], canonical, completed.timestamp(), completed.date().isoformat(),

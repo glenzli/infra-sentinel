@@ -6,8 +6,7 @@ Projection 和设置协议。首阶段针对 Windows x64；Linux 桌面发布排
 
 从 [2.2.0-beta.1 预发布版](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1)
 下载 `Infra-Sentinel-2.2.0-beta.1-windows-x64-unsigned-setup.exe` 和对应 `.sha256`。
-该链接是已发布的 Windows 预览版；下述源码构建已跟进 2.3.0，包含紧凑界面、
-更新的 AI 用量功能，以及 Windows 登录自动启动。macOS 正式版见仓库 Releases。
+这是已发布的 Windows 预览版。下述构建使用当前 2.4.0 源码，包含更新的 AI 用量功能和 Windows 登录自动启动。macOS 正式版见仓库 Releases。
 
 ## 首阶段范围
 
@@ -64,7 +63,7 @@ python -m venv .venv
 构建产物：
 
 ```text
-ui\src-tauri\target\release\bundle\nsis\Infra Sentinel_2.3.0_x64-setup.exe
+ui\src-tauri\target\release\bundle\nsis\Infra Sentinel_2.4.0_x64-setup.exe
 ```
 
 安装包按当前用户安装，并内含 Agent、默认配置和 WebView2 引导程序；最终用户

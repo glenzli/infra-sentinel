@@ -41,6 +41,7 @@ From a source checkout:
 PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --hours 24 --limit 50
 PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --category facility --hours 168
 PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --transition recovered --limit 20
+PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --hours 168 --group-repeats
 ```
 
 Installing the Python package also provides `infra-sentinel-diagnostics`.
@@ -93,6 +94,7 @@ Its payload accepts only:
 | `transition` | `raised`, `changed`, or `recovered` |
 | `since_epoch`, `until_epoch` | Inclusive Unix timestamp bounds for events |
 | `limit` | Integer event limit from 1 to 200 |
+| `group_repeats` | Boolean that summarizes repeated coverage changes before applying the limit. Defaults to `false`. |
 
 Unknown fields are rejected. There is no raw SQL, filesystem path, arbitrary
 command, or mutating diagnostic operation in this interface.
@@ -118,13 +120,27 @@ transition filters apply only to events: unresolved conditions always describe
 the latest known state, not a historical reconstruction. Coverage follows the
 category and source filters.
 
+The desktop groups repeated Dev Mesh collection staleness and unavailable
+upstream status checks by condition in the selected range. The group shows its
+latest transition and includes `repeat` with the matching transition and
+occurrence counts, the first change, and the most recent confirmed recovery in
+range, when present. The time span covers the recorded changes and can include
+healthy periods. Critical transitions and official service incidents appear as
+individual entries. The default CLI query shows the individual retained changes.
+
+Dev Mesh details show the age of the last successful collection and whether a
+new collection is in progress when the provider reports staleness. A missing
+Mihomo controller appears as an unobserved local source. The network view marks
+unobserved traffic with a dash and shows recorded VPS/Xray measurements independently.
+
 ## Storage and privacy
 
 The Agent writes `diagnostics.sqlite3` inside its existing state directory.
 The journal has independent tables and does not alter Token or network metric
-accounting. History is bounded to 30 days and 10,000 events. Unresolved
-conditions survive the age limit, with a separate cap of 512 conditions;
-coverage is capped at 1,024 checks. It is not an audit log with unlimited
+accounting. History is bounded to 30 days and 10,000 events. Under row pressure,
+the journal keeps critical transitions first, then regular events, then repeated
+coverage changes. Unresolved conditions survive the age limit and have a separate
+cap of 512 conditions. Coverage is capped at 1,024 checks. It is not an audit log with unlimited
 retention. Storage failure makes diagnostics explicitly
 unavailable while the existing resource projection continues.
 The journal uses short rollback-journal transactions. Queries open it in

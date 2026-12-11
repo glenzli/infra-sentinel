@@ -118,6 +118,10 @@ def _is_trusted_mihomo_socket(path: Path) -> bool:
     return can_search_parent and can_connect_socket
 
 
+class MihomoControllerUnavailable(RuntimeError):
+    """A trusted local controller is absent from the discovery locations."""
+
+
 def discover_mihomo_socket() -> Path:
     """Find a locally permission-bounded Mihomo controller without configuration."""
     for candidate in DEFAULT_SOCKET_CANDIDATES:
@@ -129,7 +133,7 @@ def discover_mihomo_socket() -> Path:
     for candidate in sorted(set(dynamic), key=str):
         if _is_trusted_mihomo_socket(candidate):
             return candidate
-    raise RuntimeError("未找到 Mihomo 本机控制接口；请先启动 Clash Verge / Mihomo")
+    raise MihomoControllerUnavailable("未找到 Mihomo 本机控制接口")
 
 
 def _decode_chunked(body: bytes) -> bytes:
@@ -231,7 +235,12 @@ class MihomoApiClient:
         return payload
 
     def connections(self) -> dict[str, Any]:
-        return self._request("/connections")
+        payload = self._request("/connections")
+        for key in ("uploadTotal", "downloadTotal"):
+            value = payload.get(key)
+            if type(value) is not int or value < 0:
+                raise RuntimeError("Mihomo API 缺少有效的累计流量")
+        return payload
 
 
 def _host_matches(host: str, suffix: str) -> bool:

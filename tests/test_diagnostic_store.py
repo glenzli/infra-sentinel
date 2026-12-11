@@ -29,6 +29,17 @@ def projection(epoch: float, level: str = "none", status: str = "ok") -> dict:
     }
 
 
+def observer_projection(epoch: float, *, stale: bool) -> dict:
+    value = projection(epoch)
+    value["infra"]["facilities"]["items"] = [{
+        "id": "observer", "status": "healthy", "observed_at": iso_at(epoch),
+        "protocol": "dev-mesh.observer.status", "snapshot": {"issues": [
+            {"code": "dev_mesh.collection.stale", "severity": "warning"},
+        ] if stale else []},
+    }]
+    return value
+
+
 class DiagnosticStoreTests(unittest.TestCase):
     def test_read_only_missing_history_does_not_create_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -348,6 +359,44 @@ class DiagnosticStoreTests(unittest.TestCase):
                 self.assertLessEqual(connection.execute("SELECT COUNT(*) FROM diagnostic_events").fetchone()[0], 3)
                 self.assertLessEqual(connection.execute("SELECT COUNT(*) FROM diagnostic_active").fetchone()[0], 2)
                 self.assertLessEqual(connection.execute("SELECT COUNT(*) FROM diagnostic_checks").fetchone()[0], 10)
+
+    def test_repeat_grouping_happens_after_filters_and_before_the_result_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "diagnostics.sqlite3"
+            store = DiagnosticStore(path)
+            store.observe_projection(projection(100, "critical"))
+            for epoch in range(101, 107):
+                store.observe_projection(observer_projection(epoch, stale=epoch % 2 == 1))
+            plain = store.query({"category": "facility"}, now_epoch=106)
+            self.assertEqual(len(plain["events"]), 6)
+            grouped = store.query({"group_repeats": True, "since_epoch": 103, "limit": 1}, now_epoch=106)
+            event = grouped["events"][0]
+            self.assertFalse(grouped["truncated"])
+            self.assertEqual(event["id"], f"group:{plain['events'][0]['diagnostic_id']}")
+            self.assertEqual(event["transition"], "recovered")
+            self.assertEqual(event["repeat"], {
+                "transition_count": 4, "occurrence_count": 2,
+                "first_observed_at": iso_at(103), "last_recovered_at": iso_at(106),
+            })
+            recovered = store.query({"group_repeats": True, "category": "facility", "transition": "recovered"}, now_epoch=106)
+            self.assertEqual(recovered["events"][0]["repeat"]["transition_count"], 3)
+            self.assertEqual(recovered["events"][0]["repeat"]["occurrence_count"], 0)
+            with self.assertRaises(ValueError):
+                store.query({"group_repeats": "true"}, now_epoch=106)
+
+    def test_repeated_coverage_cannot_evict_critical_history_at_the_row_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DiagnosticStore(Path(temporary) / "diagnostics.sqlite3")
+            store.observe_projection(projection(100, "critical"))
+            with patch("infra_sentinel.metrics.diagnostics.MAX_EVENTS", 4):
+                for epoch in range(101, 111):
+                    store.observe_projection(observer_projection(epoch, stale=epoch % 2 == 1))
+            snapshot = store.query({"group_repeats": True}, now_epoch=110)
+            self.assertTrue(snapshot["history_truncated"])
+            network = [event for event in snapshot["events"] if event["category"] == "network"]
+            self.assertEqual([event["transition"] for event in network], ["recovered", "raised"])
+            self.assertTrue(all("repeat" not in event for event in network))
+            self.assertEqual(len(store.snapshot(now_epoch=110)["events"]), 4)
 
     def test_atomic_write_failure_does_not_advance_active_or_sample_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

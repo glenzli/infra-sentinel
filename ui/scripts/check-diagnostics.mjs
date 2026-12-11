@@ -89,6 +89,7 @@ pending[1].resolve(projection([event(91)]));
 await newerSystem;
 assert.equal(race.snapshot().data.events[0].id, "event:91");
 assert.equal(pending[1].payload.category, "system");
+assert.equal(pending[1].payload.group_repeats, true);
 race.selectRange("recorded");
 const recorded = race.hydrate(initial, () => {});
 assert.equal(pending[2].payload.since_epoch, undefined, "retained history must preserve backend retention semantics");
@@ -153,6 +154,18 @@ assert(!html.includes("result limit reached"), "retention loss must not imply mo
 assert(!html.includes("newest 0"));
 html = renderDiagnosticsPage(undefined, { ...state, data: projection([event(1)], { truncated: true }) });
 assert(html.includes("newest 1 matching changes (result limit reached)"));
+const repeated = event(2, "facility", {
+  id: "group:diagnostic:observer", transition: "raised",
+  repeat: {
+    transition_count: 6, occurrence_count: 3,
+    first_observed_at: iso(-3_600_000), last_recovered_at: iso(-60_000),
+  },
+});
+html = renderDiagnosticsPage(undefined, { ...state, data: projection([repeated]) });
+assert(html.includes("6 changes"));
+assert(html.includes("Span of changes"));
+assert(html.includes("Last recovery in range"));
+assert(html.includes("1 history entry"));
 assert(!html.includes("Earlier history has been trimmed"), "query limits must not imply durable history loss");
 assert(!html.includes("coverage is partial"));
 html = renderDiagnosticsPage(undefined, { ...state, data: projection([], { sample_truncated: true }) });

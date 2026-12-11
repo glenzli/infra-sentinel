@@ -1,12 +1,26 @@
 # Changelog
 
-## Unreleased
+## 2.4.0 — 2026-12-12
 
-- Add a Windows sign-in startup switch, quiet tray launch, and duplicate-background-launch handling.
+macOS stable release for Apple Silicon on macOS 13+. The published Windows preview remains 2.2.0-beta.1.
+
+### Added
+
+- Accept native post-run usage receipts from isolated Codex app-server and AGY runs and fresh Claude Code sessions. Query a queued command or a durable receipt by attempt ID.
+- Add a Windows sign-in startup switch, quiet tray launch, and duplicate-background-launch handling in the shared source.
+
+### Changed
+
+- Import Codex JSON ledgers into a transactional SQLite checkpoint. Commit changed file offsets, time buckets and deduplication keys together.
+- Group repeated Dev Mesh staleness and upstream status-page read failures in desktop diagnostic history. Prioritize critical transitions when the journal reaches its row limit.
+- Show a missing Mihomo controller as local coverage unavailable. Display VPS and Xray traffic independently.
+- Group known model effort variants for display while retaining exact accounting identities and price references.
+
+### Fixed
+
+- Read AGY reasoning and text-output counts from the correct generation metadata fields.
 - Publish optional Codex telemetry files with protected native Windows permissions and bind its loopback listener exclusively.
-- Avoid resolving an unavailable home directory when an explicit desktop data root exists, and close SQLite test readers on Windows.
-
-## Unreleased
+- Honor an explicit desktop data root when home-directory resolution is unavailable, and close SQLite test readers on Windows.
 
 ## 2.3.0 — 2026-10-29
 

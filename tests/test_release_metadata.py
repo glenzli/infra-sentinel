@@ -7,8 +7,8 @@ import unittest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RELEASE_VERSION = "2.3.0"
-RELEASE_DATE = "2026-10-29"
+RELEASE_VERSION = "2.4.0"
+RELEASE_DATE = "2026-12-12"
 
 
 class ReleaseMetadataTests(unittest.TestCase):

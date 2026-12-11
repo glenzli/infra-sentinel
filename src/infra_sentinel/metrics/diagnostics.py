@@ -31,7 +31,8 @@ MAX_CHECKS = 1024
 DEFAULT_EVENT_LIMIT = 50
 MAX_QUERY_LIMIT = 200
 TRANSITIONS = frozenset({"raised", "changed", "recovered"})
-QUERY_FIELDS = frozenset({"category", "source_id", "severity", "transition", "since_epoch", "until_epoch", "limit"})
+QUERY_FIELDS = frozenset({"category", "source_id", "severity", "transition", "since_epoch", "until_epoch", "limit", "group_repeats"})
+_REPEATED_COVERAGE_EVENT = "severity != 'critical' AND code IN ('dev_mesh.collection.stale', 'upstream.status_unavailable')"
 _OPAQUE_SOURCE_RE = re.compile(r"(?:source|vps|xray|facility|upstream):[0-9a-f]{24}\Z")
 _DIAGNOSTIC_ID_RE = re.compile(r"diagnostic:[0-9a-f]{32}\Z")
 
@@ -67,6 +68,10 @@ def _query(payload: Any, now: float) -> dict[str, Any]:
     if type(limit) is not int or not 1 <= limit <= MAX_QUERY_LIMIT:
         raise ValueError("diagnostics limit must be between 1 and 200")
     result["limit"] = limit
+    group_repeats = payload.get("group_repeats", False)
+    if type(group_repeats) is not bool:
+        raise ValueError("diagnostics group_repeats must be a boolean")
+    result["group_repeats"] = group_repeats
     for key in ("since_epoch", "until_epoch"):
         if key in payload:
             epoch = valid_epoch(payload[key])
@@ -224,12 +229,17 @@ class DiagnosticStore:
     @staticmethod
     def _retain(connection: sqlite3.Connection, now: float) -> None:
         deleted_events = connection.execute("DELETE FROM diagnostic_events WHERE observed_epoch < ?", (now - RETENTION_SECONDS,)).rowcount
-        deleted_events += connection.execute("""
-            DELETE FROM diagnostic_events WHERE event_id IN (
-                SELECT event_id FROM diagnostic_events
-                ORDER BY observed_epoch DESC, event_id DESC LIMIT -1 OFFSET ?
-            )
-        """, (MAX_EVENTS,)).rowcount
+        if connection.execute("SELECT COUNT(*) FROM diagnostic_events").fetchone()[0] > MAX_EVENTS:
+            # Repeated coverage changes must not crowd out confirmed incidents
+            # or critical transitions in the shared rolling history.
+            deleted_events += connection.execute(f"""
+                DELETE FROM diagnostic_events WHERE event_id IN (
+                    SELECT event_id FROM diagnostic_events
+                    ORDER BY CASE WHEN severity = 'critical' THEN 0
+                                  WHEN {_REPEATED_COVERAGE_EVENT} THEN 2 ELSE 1 END,
+                             observed_epoch DESC, event_id DESC LIMIT -1 OFFSET ?
+                )
+            """, (MAX_EVENTS,)).rowcount
         # Unresolved observations survive age-based history retention. A
         # separate hard cap bounds source churn without inventing recoveries.
         deleted_active = connection.execute("""
@@ -345,7 +355,8 @@ class DiagnosticStore:
         Category, source, and severity filter active conditions and events;
         active_count is the filtered unresolved count. Inclusive time bounds
         and transition filter only events. Coverage follows category/source,
-        retaining clear and unknown checks regardless of severity.
+        retaining clear and unknown checks regardless of severity. Grouping
+        repeated coverage changes applies after filters and before the limit.
         """
         now = _now(now_epoch)
         query = _query(payload, now)
@@ -385,8 +396,27 @@ class DiagnosticStore:
                 if "transition" in query:
                     event_clauses.append("transition = ?")
                     event_parameters.append(query["transition"])
-                events = connection.execute(f"""
-                    SELECT * FROM diagnostic_events WHERE {' AND '.join(event_clauses)}
+                event_where = " AND ".join(event_clauses)
+                event_sql = f"SELECT * FROM diagnostic_events WHERE {event_where}"
+                if query["group_repeats"]:
+                    event_sql = f"""
+                        WITH matching AS (
+                            SELECT *, CASE WHEN {_REPEATED_COVERAGE_EVENT} THEN diagnostic_id
+                                           ELSE event_id END AS history_group
+                            FROM diagnostic_events WHERE {event_where}
+                        ), ranked AS (
+                            SELECT *, COUNT(*) OVER history AS transition_count,
+                                SUM(transition = 'raised') OVER history AS occurrence_count,
+                                MIN(observed_epoch) OVER history AS first_epoch,
+                                MAX(CASE WHEN transition = 'recovered' THEN observed_epoch END)
+                                    OVER history AS last_recovery_epoch,
+                                ROW_NUMBER() OVER (PARTITION BY history_group
+                                    ORDER BY observed_epoch DESC, event_id DESC) AS latest
+                            FROM matching WINDOW history AS (PARTITION BY history_group)
+                        )
+                        SELECT * FROM ranked WHERE latest = 1
+                    """
+                events = connection.execute(event_sql + """
                     ORDER BY observed_epoch DESC, event_id DESC LIMIT ?
                 """, (*event_parameters, query["limit"] + 1)).fetchall()
             finally:
@@ -424,6 +454,15 @@ class DiagnosticStore:
                     "id": f"event:{int(row['event_id'])}", "diagnostic_id": row["diagnostic_id"],
                     "transition": row["transition"], "observation_status": "observed",
                 })
+                if query["group_repeats"] and row["transition_count"] > 1:
+                    last_recovery = row["last_recovery_epoch"]
+                    record["id"] = f"group:{row['diagnostic_id']}"
+                    record["repeat"] = {
+                        "transition_count": row["transition_count"],
+                        "occurrence_count": row["occurrence_count"],
+                        "first_observed_at": iso_at(row["first_epoch"]),
+                        "last_recovered_at": iso_at(last_recovery) if last_recovery is not None else None,
+                    }
                 event_rows.append(record)
             observed_epoch = _metadata_epoch(metadata, "observed_epoch")
             started_epoch = _metadata_epoch(metadata, "history_started_epoch")

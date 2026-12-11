@@ -133,6 +133,20 @@ function networkDiagnostics(
   for (const source of sources) {
     if (!source.enabled || ["ok", "waiting", "baseline", "disabled"].includes(source.status)) continue;
     const collector = collectorBySource.get(source.id);
+    if (source.id === "local-mihomo" && projected?.local_controller?.reason === "controller_missing") {
+      const lastObserved = projected.local_controller.last_observed_at;
+      diagnostics.push({
+        id: "mihomo-controller-missing",
+        level: "degraded",
+        subject: source.label,
+        title: tr("Local controller unavailable", "未发现本机控制接口"),
+        current: lastObserved
+          ? tr(`Last observation ${new Date(lastObserved).toLocaleString()}`, `上次观测 ${new Date(lastObserved).toLocaleString()}`)
+          : tr("Local traffic is unobserved", "本机流量缺少观测"),
+        action: tr("If you use Mihomo, check its local controller. Configured VPS hosts are measured independently.", "如在使用 Mihomo，请检查它的本机控制接口。已配置的 VPS 继续独立计量。"),
+      });
+      continue;
+    }
     diagnostics.push({
       id: `source-${source.id}`,
       level: "degraded",
@@ -355,10 +369,10 @@ function renderCurrentSummary(
         ? tr(`${warning} host${warning === 1 ? "" : "s"} need attention`, `${warning} 台主机需关注`)
         : tr("Selected range loaded", "所选范围已对齐");
   const statusTone = dailyStatus && critical ? "critical" : dailyStatus && warning ? "warning" : "healthy";
-  const value = (amount: number) => !ready ? "—" : formatBytes(amount);
+  const value = (amount: number, points: readonly unknown[]) => ready && points.length ? formatBytes(amount) : "—";
   return `<section class="network-ledger-summary detail-panel">
     <div class="detail-panel__heading"><h3>${tr("Observation path in range", "所选范围观测链路")}</h3><span>${rangeLabel(range)} · ${tr("same window · not additive", "同一时间范围 · 不可相加")}</span></div>
-    <div class="network-path"><span><small>Mihomo</small><strong>${value(local)}</strong></span><i>→</i><span><small>${tr("Proxy route", "代理路径")}</small><strong>${value(proxy)}</strong></span><i>→</i><span><small>Xray</small><strong>${value(xray)}</strong></span><i>→</i><span class="network-path__billing"><small>${tr("VPS billing in range", "所选范围 VPS 账单量")}</small><strong>${value(billed)}</strong></span></div>
+    <div class="network-path"><span><small>Mihomo</small><strong>${value(local, analysis.localPoints)}</strong></span><i>→</i><span><small>${tr("Proxy route", "代理路径")}</small><strong>${value(proxy, analysis.routePoints)}</strong></span><i>→</i><span><small>Xray</small><strong>${value(xray, analysis.xrayPoints)}</strong></span><i>→</i><span class="network-path__billing"><small>${tr("VPS billing in range", "所选范围 VPS 账单量")}</small><strong>${value(billed, analysis.vpsPoints)}</strong></span></div>
     <div class="network-ledger-footer"><small>${tr("Configured billing direction per host", "按每台主机配置的计费方向汇总")}</small><span class="network-ledger-status network-ledger-status--${statusTone}">${status}</span></div>
   </section>`;
 }
@@ -388,6 +402,7 @@ function sourceLabel(source: SourceProjection): string {
     disabled: tr("disabled", "已停用"),
     waiting: tr("establishing baseline", "正在建立基线"),
     baseline: tr("establishing baseline", "正在建立基线"),
+    unavailable: tr("unobserved", "缺少观测"),
     error: tr("collection failed", "采集失败"),
   };
   const text = labels[status] ?? status;
