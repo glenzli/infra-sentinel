@@ -50,7 +50,7 @@ Codex 用量从本机 rollout JSONL 中读取每次请求的 `last_token_usage` 
 
 隔离的 Codex app-server 和 AGY 运行可在结束时调用[原生回执入口](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy)。运行器传入原始完成时间和稳定尝试编号。排队后可按命令编号查询入账、重复或身份冲突结果，命令回执过期后仍可按尝试编号查询账本。
 
-API 参考价目录涵盖 11 家主要厂商的 114 个型号与别名，保留按日期、请求长度和服务价档划分的 183 个价格区间。估价依赖已知型号和适用条件；缺少请求长度、峰谷时段或缓存费率的部分保留未估价。流速诊断不展示不足两个输出 Token 或不足 250 ms 的客户端交付窗口；首 Token 延迟与用量计数独立保留。
+内置 API 参考价目录涵盖 11 家主要厂商的 130 个型号与别名，保留按日期、请求长度和服务价档划分的 274 个价格区间。估价依赖已知型号和适用条件；缺少请求长度、峰谷时段或缓存费率的部分保留未估价。流速诊断不展示不足两个输出 Token 或不足 250 ms 的客户端交付窗口；首 Token 延迟与用量计数独立保留。
 
 回执采用共用的适用日期价格目录。AGY 的已知推理强度后缀会匹配基础模型参考价，例如 `gemini-3.8-flash-high` 对应 `gemini-3.8-flash`；精确变体价目优先，原始模型名保留。缺少必要缓存细分的用量不估价，输出中的推理 Token 不重复相加。
 
@@ -188,7 +188,7 @@ Codex/AGY CLI runs without persistent sessions or using temporary state, and oth
 
 Outer runners can invoke [native post-run callbacks](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy) for isolated Codex app-server and AGY runs. Use the command ID to check queued delivery and its result. The original attempt ID looks up the durable receipt after the command reply expires.
 
-The API reference catalog covers 114 model IDs and aliases across 11 major providers, with 183 dated or qualified price periods. Estimates require the applicable model, request length and service band; missing context, peak/off-peak or cache tariffs remain unpriced. Stream diagnostics omit client delivery windows below 250 ms or with fewer than two output tokens, independently of first-token latency and token accounting.
+The bundled API reference catalog covers 130 model IDs and aliases across 11 major providers, with 274 dated or qualified price periods. Estimates require the applicable model, request length and service band; missing context, peak/off-peak or cache tariffs remain unpriced. Stream diagnostics omit client delivery windows below 250 ms or with fewer than two output tokens, independently of first-token latency and token accounting.
 
 Receipts use the shared dated price catalog. Known AGY effort suffixes use a base-model reference when no exact variant price exists: `gemini-3.8-flash-high` maps to `gemini-3.8-flash` while preserving the original name. Missing required cache breakdowns remain unpriced, and reasoning already included in output is not added again.
 

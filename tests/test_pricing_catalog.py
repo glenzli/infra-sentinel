@@ -41,6 +41,94 @@ def manifest(raw: bytes, version: str) -> bytes:
 
 
 class PricingCatalogTests(unittest.TestCase):
+    def test_gpt62_requires_request_context_and_preserves_service_tariffs(self) -> None:
+        catalog = bundled_pricing_catalog()
+        day = "2026-11-19"
+        for scope in ("openai",):
+            for model, input_rate, cache_rate, output_rate in (
+                ("gpt-6.2-astra", 8, .4, 40), ("gpt-6.2-sol", 2, .1, 10),
+            ):
+                with self.subTest(scope=scope, model=model):
+                    self.assertIsNone(catalog.price_for(scope, model, day))
+                    self.assertIsNone(catalog.price_for(scope, model, "2026-11-18", request_input_tokens=1))
+                    short = catalog.price_for(scope, model, day, request_input_tokens=272000)
+                    long = catalog.price_for(scope, model, day, request_input_tokens=272001)
+                    self.assertEqual((short.input_per_million, short.cached_input_per_million, short.output_per_million),
+                                     (input_rate, cache_rate, output_rate))
+                    self.assertEqual((long.input_per_million, long.cached_input_per_million, long.output_per_million),
+                                     (input_rate * 2, cache_rate * 2, output_rate * 1.5))
+                    for tier, multiplier in (("batch", .5), ("fast", 2), ("ultrafast", 3)):
+                        price = catalog.price_for(scope, model, day, request_input_tokens=272001, rate_tier=tier)
+                        self.assertEqual(price.input_per_million, input_rate * 2 * multiplier)
+                        self.assertEqual(price.output_per_million, output_rate * 1.5 * multiplier)
+                    self.assertIsNone(catalog.price_for(scope, model, "2027-03-01", request_input_tokens=1, rate_tier="ultrafast"))
+                    self.assertEqual(catalog.price_for(scope, model, "2027-03-02", request_input_tokens=1, rate_tier="ultrafast").input_per_million,
+                                     input_rate * 6)
+        estimate = estimate_standard_api_cost({"gpt-6.2-sol": {
+            "input_tokens": 900000, "cached_input_tokens": 800000,
+            "output_tokens": 100000, "total_tokens": 1000000,
+        }}, usage_date=day)
+        self.assertEqual((estimate.priced_tokens, estimate.unpriced_tokens), (1000000, 0))
+        self.assertAlmostEqual(estimate.total_cost_usd, 1.28)
+        self.assertIsNone(catalog.price_for("codex", "gpt-6.2-sol", "2026-11-16"))
+        self.assertEqual(catalog.price_for("codex", "gpt-6.2-sol", "2026-11-17").input_per_million, 2)
+        # A large day/session sum is valued at the ordinary-context reference;
+        # the complete request-qualified provider tariff remains separate.
+        self.assertEqual(catalog.price_for("codex", "gpt-6.2-sol", day, request_input_tokens=900000).input_per_million, 2)
+        self.assertEqual(catalog.price_for("codex", "gpt-6.2-sol", day, request_input_tokens=272001, rate_tier="standard-long-context").input_per_million, 4)
+
+    def test_neon_effort_and_new_exact_provider_models(self) -> None:
+        catalog = bundled_pricing_catalog()
+        estimate = estimate_antigravity_text_api_cost({"gemini-4-neon-xhigh": {
+            "input_tokens": 100, "cache_read_tokens": 900, "output_tokens": 50,
+        }}, catalog=catalog, usage_date="2026-11-19")
+        self.assertEqual((estimate.priced_tokens, estimate.unpriced_tokens), (1050, 0))
+        self.assertAlmostEqual(estimate.total_cost_usd, 1185 / 1000000)
+        self.assertIsNone(catalog.price_for("google", "gemini-4-neon", "2026-11-17"))
+        self.assertEqual(catalog.price_for("google", "gemini-4-neon", "2026-11-18").input_per_million, 3)
+        self.assertIsNone(catalog.price_for("google", "gemini-4-neon", "2026-11-18", rate_tier="batch"))
+        self.assertEqual(catalog.price_for("google", "gemini-4-neon", "2026-11-19", rate_tier="priority").output_per_million, 27)
+        qwen = catalog.price_for("qwen", "qwen4-max", "2026-11-19")
+        self.assertEqual((qwen.input_per_million, qwen.cached_input_per_million, qwen.output_per_million), (1.5, .075, 4.5))
+        self.assertIsNone(qwen.cache_write_per_million)
+        self.assertIsNone(catalog.price_for("qwen", "qwen4-max-preview", "2026-11-19"))
+        self.assertIsNone(catalog.price_for("deepseek", "deepseek-flash", "2026-11-19"))
+        self.assertEqual(catalog.price_for("deepseek", "deepseek-flash", "2026-11-19", rate_tier="peak").cached_input_per_million, .006)
+        self.assertEqual(catalog.price_for("mistral", "deepseek-v4-1-flash-1017", "2026-11-19").cached_input_per_million, .007)
+        self.assertEqual(catalog.price_for("mistral", "zai-glm-5-3", "2026-11-19").cached_input_per_million, .14)
+        self.assertEqual(catalog.price_for("zai", "glm-5.3", "2026-11-19").cached_input_per_million, .26)
+
+    def test_pro_redirect_notice_changes_only_new_estimate_dates(self) -> None:
+        catalog = bundled_pricing_catalog()
+        for scope in ("google", "antigravity"):
+            self.assertEqual(catalog.price_for(scope, "gemini-2.5-pro", "2026-11-18").input_per_million, .75)
+            self.assertIsNone(catalog.price_for(scope, "gemini-2.5-pro", "2026-11-19"))
+            self.assertEqual(catalog.price_for(scope, "gemini-2.5-pro", "2026-11-30", request_input_tokens=200000).input_per_million, 1.25)
+            self.assertEqual(catalog.price_for(scope, "gemini-2.5-pro", "2026-11-30", request_input_tokens=200001).input_per_million, 2.5)
+            self.assertEqual(catalog.price_for(scope, "gemini-2.5-pro", "2026-12-01").input_per_million, .75)
+            self.assertEqual(catalog.price_for(scope, "gemini-2.5-pro", "2027-01-01").input_per_million, 1.5)
+
+    def test_deepseek_flash_1214_provider_dates_and_tiers(self) -> None:
+        catalog = bundled_pricing_catalog()
+        model = "deepseek-v4.1-flash-1214"
+        for scope, prior, start in (
+            ("deepseek", "2026-12-13", "2026-12-14"),
+            ("qwen", "2026-12-14", "2026-12-15"),
+        ):
+            with self.subTest(scope=scope):
+                self.assertIsNone(catalog.price_for(scope, model, prior, rate_tier="peak"))
+                self.assertIsNone(catalog.price_for(scope, model, start))
+                for tier, expected in (
+                    ("peak", (0.30, 0.006, 1.20)),
+                    ("off-peak", (0.15, 0.003, 0.60)),
+                ):
+                    price = catalog.price_for(scope, model, start, rate_tier=tier)
+                    self.assertIsNotNone(price)
+                    self.assertEqual(
+                        (price.input_per_million, price.cached_input_per_million, price.output_per_million),
+                        expected,
+                    )
+
     def test_mainstream_provider_coverage_and_real_tariff_boundaries(self) -> None:
         catalog = bundled_pricing_catalog()
         scopes = {p.scope for p in catalog.periods}

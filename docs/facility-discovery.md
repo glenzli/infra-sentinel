@@ -16,7 +16,7 @@ Current adapters are deliberately independent:
 
 | Provider | Application protocol | Local binding |
 | --- | --- | --- |
-| PCP Runtime | `pcp.runtime.observer@20260810.1` | Unix Socket / Windows Named Pipe |
+| PCP Runtime (legacy status observer) | `pcp.runtime.observer@20260810.1` | Unix Socket / Windows Named Pipe |
 | Infer Runtime | `infer-runtime.status@20260810.1` | Unix Socket / Windows Named Pipe |
 | Dev Mesh Observer | `dev-mesh.observer.status@20260812.1` | Unix Socket / Windows Named Pipe |
 
@@ -69,6 +69,10 @@ If a registration disappears, its facility projection disappears too; Sentinel d
 lease-derived stale copy. After each successful observation it rereads the registration and confirms
 that the generation and selected offer are still identical.
 
+After confirming a provider has retired and its advertised endpoints are gone, archive its
+registration outside `registrations/`. The next successful reconciliation drops that entry from
+the dashboard.
+
 `INFRA_PROTOCOL_RUNTIME_DIR` may set the final shared runtime root in managed deployments. Without
 an override, Sentinel follows the platform paths in the canonical Infra Discovery specification.
 The old `INFRA_SENTINEL_REGISTRATION_DIR` and `infra-observer.*` wire are intentionally unsupported.
@@ -80,3 +84,14 @@ publish a compatible Windows offer; a Unix-only service or a service running sol
 inside WSL is not automatically reachable through this binding. On the qualification
 machine no real provider registrations were present, so real-product acceptance
 remains pending. See [Windows validation](windows.md).
+
+## Shared memory for development agents
+
+Development agents use [Memory](https://github.com/glenzli/memory) through their MCP client.
+Configure the stdio server with `python3 /absolute/path/to/memory.py mcp`.
+Use `memory_search` to find project notes, `memory_read` for a page or exact revision, and
+`memory_save` for lasting notes. Confirm the existing Infra Sentinel project space before
+saving there and cite the exact source revisions used for a summary.
+
+The facility dashboard discovers services through compatible Infra Discovery status offers.
+The PCP adapter above describes the legacy status wire.
