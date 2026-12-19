@@ -332,7 +332,8 @@ class CodexUsageTests(unittest.TestCase):
             root = base / "sessions"
             root.mkdir()
             (root / "rollout-2026-08-22-root.jsonl").write_text(
-                session("user") + context("gpt-5.6-terra") + usage(100, 100, "2026-08-22T12:00:00Z", cached=60),
+                record("session_meta", {"thread_source": "user", "originator": "math-gauge"}, "2026-08-22T11:59:00Z")
+                + context("gpt-5.6-terra") + usage(100, 100, "2026-08-22T12:00:00Z", cached=60),
                 encoding="utf-8",
             )
             (root / "rollout-2026-08-22-subagent.jsonl").write_text(
@@ -357,9 +358,13 @@ class CodexUsageTests(unittest.TestCase):
                 {"id": "codex-auto-review", "tokens": 40},
                 {"id": "gpt-5.6-terra", "tokens": 100},
             ],
+            "codex_callers": [{"id": "math-gauge", "tokens": 100}, {"id": "__unattributed__", "tokens": 40}],
         }])
         self.assertTrue(result.snapshot["history"]["hourly_available"])
         self.assertEqual(sum(row["tokens"] for row in result.snapshot["history"]["hourly"]), 140)
+        self.assertEqual(result.snapshot["history"]["hourly"][0]["codex_callers"], [
+            {"id": "math-gauge", "tokens": 100}, {"id": "__unattributed__", "tokens": 40},
+        ])
         self.assertTrue(result.snapshot["pricing"]["daily_available"])
         reference = result.snapshot["pricing"]["daily"][0]["reference"]
         self.assertEqual(reference["kind"], "local-rollout-standard-api-projection")

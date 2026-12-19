@@ -20,7 +20,7 @@ from infra_sentinel.metrics.usage_receipts import (
 from infra_sentinel.platform.private_files import private_write
 from infra_sentinel.resources.ai.antigravity import isolated_antigravity_usage
 from infra_sentinel.resources.ai.claude_code_usage import claude_code_receipts
-from infra_sentinel.resources.ai.isolated_cli_usage import codex_app_server_usage
+from infra_sentinel.resources.ai.isolated_cli_usage import codex_app_server_caller, codex_app_server_usage
 
 
 _RECEIPT_COMMAND = "ai.usage.receipt.record"
@@ -100,8 +100,17 @@ def _epoch_ms(value: str) -> int:
 
 
 def _native_receipt(args: argparse.Namespace) -> dict[str, Any]:
+    caller = None
     if args.codex_app_server is not None:
         with args.codex_app_server.open("rb") as stream:
+            caller = args.caller
+            if caller is None:
+                if args.app_server_requests is not None:
+                    with args.app_server_requests.open("rb") as requests:
+                        caller = codex_app_server_caller(requests)
+                else:
+                    caller = codex_app_server_caller(stream)
+                    stream.seek(0)
             counts = codex_app_server_usage(stream, thread_id=args.thread_id, turn_id=args.turn_id)
         client, reported_model = "codex", None
     else:
@@ -113,6 +122,7 @@ def _native_receipt(args: argparse.Namespace) -> dict[str, Any]:
         "schema": RECEIPT_SCHEMA, "client": client, "event_id": args.attempt_id,
         "coverage": "isolated", "completed_at": args.completed_at, "usage": counts,
         "model": reported_model or args.model, "model_basis": "reported" if reported_model else "requested",
+        **({"caller": caller} if caller is not None else {}),
     }
 
 
@@ -134,6 +144,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--started-at", help="native AGY run start as ISO 8601 with timezone")
     parser.add_argument("--thread-id", help="exact Codex app-server thread identity")
     parser.add_argument("--turn-id", help="exact Codex app-server turn identity")
+    parser.add_argument("--app-server-requests", type=Path, metavar="NDJSON", help="optional client RPC capture containing initialize")
+    parser.add_argument("--caller", help="Codex application name if the handshake lacks a useful name")
     parser.add_argument("--model", help="requested model ID when no native model is reported")
     parser.add_argument("--wait-seconds", type=float, default=15, help="0 to 30 seconds for Agent acknowledgement; queued is not yet recorded")
     args = parser.parse_args(argv)
@@ -146,6 +158,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("native usage requires --isolated, --attempt-id, and --completed-at")
     if args.codex_app_server is not None and (not (args.thread_id and args.turn_id and args.model) or args.started_at is not None):
         parser.error("app-server usage requires --thread-id, --turn-id, and --model")
+    if args.codex_app_server is None and (args.app_server_requests is not None or args.caller is not None):
+        parser.error("--app-server-requests and --caller require --codex-app-server")
     if args.agy_conversation_db is not None and (not args.started_at or args.thread_id is not None or args.turn_id is not None):
         parser.error("AGY conversation usage requires --started-at")
     if not native and (args.isolated or any(value is not None for value in (

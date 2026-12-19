@@ -28,9 +28,9 @@ class DemoProjectionTests(unittest.TestCase):
 
         self.assertEqual(
             [source["source_id"] for source in sources],
-            ["opencode", "codex", "antigravity", "infer-runtime"],
+            ["opencode", "codex", "cli-receipts", "antigravity", "infer-runtime"],
         )
-        self.assertEqual(self.projection["infra"]["resources"][1]["source_count"], 4)
+        self.assertEqual(self.projection["infra"]["resources"][1]["source_count"], 5)
         for source in sources:
             history = source["history"]
             self.assertTrue(history["hourly_available"])
@@ -43,6 +43,24 @@ class DemoProjectionTests(unittest.TestCase):
                 == self.observed.date()
                 for row in history["hourly"]
             ))
+
+    def test_caller_fixture_reconciles_rollouts_and_receipts(self) -> None:
+        sources = self.projection["infra"]["ai_usage"]["sources"]
+        codex_sources = [source for source in sources if source["source_id"] in ("codex", "cli-receipts")]
+        for source in codex_sources:
+            for period in ("daily", "hourly"):
+                for row in source["history"][period]:
+                    self.assertEqual(sum(caller["tokens"] for caller in row["codex_callers"]), row["tokens"])
+            self.assertEqual(
+                sum(row["tokens"] for row in source["history"]["daily"]),
+                source["usage"]["cumulative"]["tokens"],
+            )
+        caller_ids = {caller["id"] for source in codex_sources
+                      for row in source["history"]["daily"] for caller in row["codex_callers"]}
+        self.assertTrue({"Codex Desktop", "research-runner", "automation-runner", "__unattributed__"} <= caller_ids)
+        facilities = self.projection["infra"]["facilities"]
+        self.assertEqual(facilities["total"], 2)
+        self.assertTrue(all(item["id"] not in ("pcp:local", "memory:local") for item in facilities["items"]))
 
     def test_codex_fixture_uses_current_price_reference(self) -> None:
         sources = self.projection["infra"]["ai_usage"]["sources"]

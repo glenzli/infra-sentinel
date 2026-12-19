@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from infra_sentinel.resources.ai.codex_callers import add_caller_tokens, caller_rows
 from infra_sentinel.resources.ai.contract import (
     ai_usage_snapshot,
     daily_usage,
@@ -148,6 +149,7 @@ def _demo_ai_source(
     cumulative_models: dict[str, int],
     pricing_kind: str | None = None,
     pricing_models: dict[str, float] | None = None,
+    codex_callers_by_hour: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     hourly = _hourly_rows(observed, hourly_rows)
     today_models: dict[str, int] = {}
@@ -157,6 +159,31 @@ def _demo_ai_source(
             today_models[identifier] = today_models.get(identifier, 0) + int(model["tokens"])
     today_total = sum(today_models.values())
     cumulative_total = sum(cumulative_models.values())
+    caller_totals: dict[str, int] = {}
+    if codex_callers_by_hour is not None:
+        for row in hourly:
+            hour = datetime.fromtimestamp(row["epoch"], tz=observed.tzinfo).hour
+            caller = codex_callers_by_hour.get(hour)
+            counts: dict[str, int] = {}
+            add_caller_tokens(counts, caller, row["tokens"])
+            add_caller_tokens(caller_totals, caller, row["tokens"])
+            row["codex_callers"] = caller_rows(row["tokens"], counts)
+    daily = [daily_usage(
+        observed.date().isoformat(), today_total,
+        [{"id": identifier, "tokens": tokens} for identifier, tokens in today_models.items()],
+        codex_callers=caller_rows(today_total, caller_totals) if codex_callers_by_hour is not None else None,
+    )]
+    if codex_callers_by_hour is not None and cumulative_total > today_total:
+        historical_models = [
+            {"id": identifier, "tokens": tokens - today_models.get(identifier, 0)}
+            for identifier, tokens in cumulative_models.items()
+            if tokens > today_models.get(identifier, 0)
+        ]
+        historical_total = cumulative_total - today_total
+        daily.insert(0, daily_usage(
+            (observed.date() - timedelta(days=35)).isoformat(), historical_total, historical_models,
+            codex_callers=caller_rows(historical_total, {}),
+        ))
     started_at = datetime.fromtimestamp(
         min(int(row["epoch"]) for row in hourly),
         tz=observed.tzinfo,
@@ -216,13 +243,7 @@ def _demo_ai_source(
         details=[],
         confidence="high",
         privacy="anonymous-demo",
-        daily_history=[
-            daily_usage(
-                observed.date().isoformat(),
-                today_total,
-                [{"id": identifier, "tokens": tokens} for identifier, tokens in today_models.items()],
-            )
-        ],
+        daily_history=daily,
         hourly_history=hourly,
         hourly_method="anonymous-demo-event-hour",
         pricing_history=pricing,
@@ -263,6 +284,23 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
             cumulative_models={"gpt-5.6-sol": 420_000_000, "gpt-5.6-terra": 192_000_000},
             pricing_kind="local-rollout-standard-api-projection",
             pricing_models={"gpt-5.6-sol": 312.00, "gpt-5.6-terra": 72.00},
+            codex_callers_by_hour={2: "Codex Desktop", 8: "Codex Desktop", 11: "automation-runner",
+                                   14: "Codex Desktop", 17: "research-runner"},
+        ),
+        _demo_ai_source(
+            source_id="cli-receipts",
+            label="CLI receipts",
+            observed=observed,
+            collection_method="caller-reported-cli-usage-receipts",
+            hourly_rows=[
+                (6, [("gpt-5.6-sol", 900_000)], False),
+                (13, [("gpt-5.6-terra", 1_600_000)], False),
+                (18, [("gpt-5.6-sol", 2_100_000)], False),
+            ],
+            cumulative_models={"gpt-5.6-sol": 33_000_000, "gpt-5.6-terra": 12_000_000},
+            pricing_kind="catalog-text-api-reference",
+            pricing_models={"gpt-5.6-sol": 16.40, "gpt-5.6-terra": 9.10},
+            codex_callers_by_hour={6: "research-runner", 13: "automation-runner", 18: "research-runner"},
         ),
         _demo_ai_source(
             source_id="antigravity",
@@ -293,11 +331,6 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
     today_tokens = sum(int(item["usage"]["today"]["tokens"]) for item in ai_sources)
     cumulative_tokens = sum(int(item["usage"]["cumulative"]["tokens"]) for item in ai_sources)
     facilities = [
-        facility("pcp:local", "pcp", "PCP", [
-            {"id": "requests.total", "kind": "counter", "value": 18_420, "unit": "count"},
-            {"id": "requests.latency.p95_ms", "kind": "gauge", "value": 42, "unit": "ms"},
-            {"id": "pcp.pages.current", "kind": "gauge", "value": 1240, "unit": "count"},
-        ], observed_at),
         facility("infer-runtime:local", "infer-runtime", "Infer Runtime", [
             {"id": "infer.workload.active_attempts", "kind": "gauge", "value": 2, "unit": "count"},
             {"id": "infer.workload.queued_jobs", "kind": "gauge", "value": 1, "unit": "count"},
@@ -352,7 +385,7 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
     }
     resources = [
         {"id": "network", "category": "usage", "status": "healthy", "enabled": True, "primary_metric": "network.bytes", "primary_value": 41_265_381_888, "primary_unit": "bytes", "primary_source_id": "local-mihomo", "source_count": 3, "online_source_count": 3},
-        {"id": "ai_usage", "category": "usage", "status": "healthy", "enabled": True, "primary_metric": "ai.tokens.total", "primary_value": today_tokens, "primary_unit": "tokens", "primary_source_id": "codex", "source_count": 4, "online_source_count": 4},
+        {"id": "ai_usage", "category": "usage", "status": "healthy", "enabled": True, "primary_metric": "ai.tokens.total", "primary_value": today_tokens, "primary_unit": "tokens", "primary_source_id": "codex", "source_count": len(ai_sources), "online_source_count": len(ai_sources)},
         {"id": "system", "category": "runtime", "status": "healthy", "enabled": True, "primary_metric": "system.cpu.percent", "primary_value": 27.4, "primary_unit": "percent", "primary_source_id": "system.local", "source_count": 1, "online_source_count": 1},
         {"id": "upstream_status", "category": "dependency", "status": "healthy", "enabled": True, "primary_metric": "upstream.providers.healthy", "primary_value": 3, "primary_unit": "count", "primary_source_id": "upstream.status", "source_count": 3, "online_source_count": 3},
     ]
@@ -362,6 +395,7 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
         source("vps-demo-b", "network.linux-xray", "network", "VPS Nova", observed_at),
         source("opencode", "ai.opencode", "ai_usage", "OpenCode", observed_at),
         source("codex", "ai.codex", "ai_usage", "Codex", observed_at),
+        source("cli-receipts", "ai.cli-receipts", "ai_usage", "CLI receipts", observed_at),
         source("antigravity", "ai.antigravity", "ai_usage", "Antigravity", observed_at),
         source("infer-runtime", "ai.infer-runtime", "ai_usage", "Infer Runtime", observed_at),
         source("system.local", "system.resources", "system", "This Mac", observed_at),
@@ -386,7 +420,7 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
                 },
                 "sources": ai_sources,
             },
-            "facilities": {"schema": "infra.facilities@20260812.1", "status": "healthy", "total": 3, "healthy": 3, "attention": 0, "items": facilities},
+            "facilities": {"schema": "infra.facilities@20260812.1", "status": "healthy", "total": len(facilities), "healthy": len(facilities), "attention": 0, "items": facilities},
             "upstream_status": upstream,
             "system": system,
         },

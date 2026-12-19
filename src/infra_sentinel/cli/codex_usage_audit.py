@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from infra_sentinel.resources.ai.codex_callers import caller_rows
 from infra_sentinel.resources.ai.codex_sampling import audit_codex_rollouts, discover_codex_rollout_roots
 
 
@@ -69,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{day.isoformat()}: {usage.composition.total_tokens:,} tokens")
         sources = ", ".join(f"{source} {tokens:,}" for source, tokens in sorted(usage.source_tokens.items()))
         print(f"  sources: {sources or 'none'}")
+        callers = ", ".join(f"{row['id']} {row['tokens']:,}" for row in caller_rows(
+            usage.composition.total_tokens, usage.caller_tokens,
+        ))
+        print(f"  callers: {callers or 'none'}")
         models = ", ".join(f"{model} {tokens:,}" for model, tokens in sorted(
             usage.composition.models.items(), key=lambda item: (-item[1], item[0])
         ))

@@ -13,6 +13,76 @@ Claude Code history automatically.
 This interface records counts. It never infers token speed, first-token delay,
 or request duration. It does not discover every isolated CLI invocation.
 
+## Codex app-server callers
+
+Codex usage that lands in the monitored Codex home is attributed
+automatically using the rollout's `session_meta.originator`. External stdio
+clients should supply a distinct, stable `initialize.params.clientInfo.name`,
+for example `math-gauge` or `automation-runner`. Codex records the originator
+when creating a thread. A different client resuming the same thread can still
+appear under its original originator. An inherited
+`CODEX_INTERNAL_ORIGINATOR_OVERRIDE` can also override the handshake name.
+See the [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server).
+
+The AI usage overview combines Codex rollouts and accepted Codex-only
+receipts under **Usage by caller** for the selected calendar range. Counts
+without an application identity, including existing ledger history, appear
+under Caller not recorded. Caller names are self-reported and a shared name
+produces a shared total. Each day or hour retains up to 32 names and aggregates
+additional names under Other callers. The read-only Codex audit also shows
+caller counts reconstructed from still-visible logs.
+
+### Automated stdio launch integration
+
+Replace the native `codex app-server` launch once with the following entry
+point. The app-server client continues sending its usual JSON-RPC messages.
+
+```sh
+# Ordinary rollouts collected automatically from the monitored Codex home
+infra-sentinel-codex-app-server -- --stdio
+
+# Ephemeral or otherwise uncollected sessions
+infra-sentinel-codex-app-server --isolated -- --stdio
+
+# Optional explicit application name and native executable
+infra-sentinel-codex-app-server --isolated --caller math-gauge --codex "$codex_binary" -- --strict-config
+```
+
+The packaged equivalent is `infra-agent --track-codex-app-server` followed by
+the same arguments. Use `--config` or `--state-dir` when targeting a different
+Agent state directory. On ordinary launches the integration clears the
+inherited originator override for its child so Codex can use the client name.
+`--caller` explicitly sets the child originator in this mode.
+
+With `--isolated`, the outer integration reads the client handshake and queues
+one receipt when a fresh thread's turn reaches a native terminal with
+reconciled counters. It keeps a verified cumulative baseline across turns,
+including concurrently active fresh threads. The child's environment and
+the protocol messages are preserved. `--caller` can override receipt attribution
+without changing the execution identity. The receipt has a stable hashed
+identity derived from the thread and turn, and only numeric counts and the
+short application name are submitted.
+
+If the external runner uses an explicit sandbox launcher, pass its full
+original stdio launch command after `--command --`. The integration stays
+outside the isolated child and submits through the existing private Agent
+queue.
+
+```sh
+infra-sentinel-codex-app-server --isolated --command -- \
+  /usr/bin/sandbox-exec -f "$profile" "$codex_binary" app-server --stdio --strict-config
+```
+
+Enable `--isolated` only for usage absent from the normal rollout collector
+and other accounting sources. An integrated call must use either automated
+receipt delivery or a post-run callback for the same attempt. The observer
+does not infer usage for pre-existing or resumed threads, server-internal
+threads without a tracked fresh start, rerouted turns, missing terminals or
+ambiguous cumulative counters. Native terminals with valid failure or
+interruption counts are supported. Unrecognized protocol frames are relayed and
+unreconciled attribution is dropped. The Agent may accept the queued receipt
+later when it is available.
+
 ## Receipt contract
 
 Submit only one final provider-reported usage total per billable attempt. Use a
@@ -26,6 +96,7 @@ not fabricate zero usage when a run reports none.
   "schema": "infra-sentinel.cli-usage.v1",
   "event_id": "bcdf0495-31bc-41fb-8cb5-1dff6b02ff52",
   "client": "codex",
+  "caller": "math-gauge",
   "model": "gpt-6.1-terra",
   "model_basis": "requested",
   "coverage": "isolated",
@@ -43,6 +114,9 @@ not fabricate zero usage when a run reports none.
 
 `client` is `codex`, `agy` or `claude-code`. `model_basis` is `reported` when
 the native result reports the model identity; otherwise use `requested`.
+Codex receipts optionally include `caller`, a stable application name of up
+to 64 ASCII characters (letters, digits, spaces, dots, underscores or hyphens,
+starting with a letter or digit). Omit the field when the application is unknown.
 Neither a requested name nor a native CLI label independently verifies a
 proxy's backend identity. Claude Code native context selectors such as `[1m]`
 are preserved in receipts and omitted from chart names. Its dedicated
@@ -123,6 +197,7 @@ evidence can still be reviewed for a counts-only receipt separately.
 ```sh
 infra-sentinel-cli-usage --codex-app-server "$capture" --isolated \
   --thread-id "$thread_id" --turn-id "$turn_id" --model "$requested_model" \
+  --app-server-requests "$request_capture" \
   --attempt-id "$attempt_id" --completed-at "$completed_at" --wait-seconds 0
 
 infra-sentinel-cli-usage --agy-conversation-db "$conversation_db" --isolated \
@@ -136,6 +211,10 @@ terminal, and agreement between cumulative changes and `last` counts. A
 native failed or interrupted terminal can carry verified usage.
 An unchanged cumulative snapshot contributes nothing. A resumed thread,
 reroute, or disagreeing positive delta requires separate review.
+The callback reads a caller name directly from the initial handshake in a
+combined capture or the separate client capture passed by
+`--app-server-requests`. For captures containing only server notifications,
+`--caller` can supply the stable application name. Both arguments are optional.
 
 For AGY, pass one conversation database from the fresh run and its original
 start and completion times. The runner confirms successful completion before
@@ -164,7 +243,7 @@ acknowledgement. Transport results expire after the normal one-hour grace period
 
 The durable ledger can also be checked by the original attempt ID, even after
 the command reply expires. This read reports the accepted model, completion
-time, and total counts when an entry exists.
+time, total counts and the optional caller when an entry exists.
 
 ```sh
 infra-sentinel-cli-usage --check-attempt "$attempt_id" --client codex

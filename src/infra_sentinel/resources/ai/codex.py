@@ -18,6 +18,7 @@ from typing import Any
 from infra_sentinel.core.collectors import Collection, CollectorCapability, CollectorContext
 from infra_sentinel.core.model import MetricPoint
 from infra_sentinel.metrics.codex_ledger import CodexLedgerStore
+from infra_sentinel.resources.ai.codex_callers import caller_rows
 from infra_sentinel.resources.ai.codex_pricing import estimate_standard_api_cost
 from infra_sentinel.resources.ai.codex_sampling import (
     CodexRolloutLedger,
@@ -115,6 +116,7 @@ class CodexUsageCollector:
                     {"id": identifier, "tokens": tokens}
                     for identifier, tokens in sorted(usage.composition.models.items())
                 ],
+                codex_callers=caller_rows(usage.composition.total_tokens, usage.caller_tokens),
             )
             for day, usage in sorted(ledger.days.items())
             if usage.composition.total_tokens > 0
@@ -130,6 +132,7 @@ class CodexUsageCollector:
                     {"id": identifier, "tokens": tokens}
                     for identifier, tokens in sorted(usage.composition.models.items())
                 ],
+                codex_callers=caller_rows(usage.composition.total_tokens, usage.caller_tokens),
             )
             for hour, usage in sorted(ledger.hours.items(), key=lambda item: int(item[0]))
             if usage.composition.total_tokens > 0

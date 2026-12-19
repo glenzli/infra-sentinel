@@ -9,12 +9,12 @@ import { AnalysisTimeWindow, analysisTimeWindow } from "./analysis_time";
 import { AttentionDiagnostic, renderAttentionDiagnostics } from "./attention_diagnostics";
 import {
   ProjectedUsage, UsageInterval, aggregateByModel, aggregateBySource, canonicalModelId, completeDailyBuckets,
-  completeIntervalEpochs, modelTotalsForSource, projectUsage,
+  completeIntervalEpochs, modelTotalsForSource, projectCodexCallers, projectUsage,
 } from "./ai_usage_series";
 import { PriceReference, projectPriceReference } from "./ai_price_reference";
 
 const MODEL_COLORS = ["#3178dc", "#9168c6", "#329260", "#c7792d", "#278d94", "#7b8794"];
-const SOURCE_COLORS = ["#3178dc", "#9168c6", "#329260", "#c7792d"];
+const SOURCE_COLORS = ["#3178dc", "#9168c6", "#329260", "#c7792d", "#278d94", "#7b8794"];
 
 function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#039;", '"': "&quot;" })[char] ?? char);
@@ -100,8 +100,9 @@ function horizontalBars(
   formatValue: (value: number) => string = formatTokens,
   annotations?: (identifier: string) => string,
   summary?: { total: string; context?: string; reference?: PriceReference },
+  limit = 8,
 ): string {
-  const ranked = [...totals.entries()].filter(([, value]) => value > 0).sort((left, right) => right[1] - left[1]).slice(0, 8);
+  const ranked = [...totals.entries()].filter(([, value]) => value > 0).sort((left, right) => right[1] - left[1]).slice(0, limit);
   const maximum = Math.max(...ranked.map(([, value]) => value), 1);
   return `<article class="detail-panel ai-ranked-panel"><div class="detail-panel__heading"><div class="ai-ranked-panel__title"><h3>${escapeHtml(title)}</h3>${summary ? `<strong class="ai-range-total">${escapeHtml(summary.total)}</strong>` : ""}</div><aside class="ai-ranked-panel__context"><span>${escapeHtml(summary?.context ?? detail)}</span>${referencePriceTag(summary?.reference)}</aside></div><div class="ai-ranked-bars">${ranked.map(([label, value], index) => {
     const estimate = estimates?.get(label) ?? 0;
@@ -110,7 +111,7 @@ function horizontalBars(
 }
 
 function hourLabel(epoch: number): string {
-  return new Date(epoch * 1_000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(epoch * 1_000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 function usageHistory(
@@ -191,11 +192,36 @@ function referencePriceTag(reference: PriceReference | undefined): string {
   return `<span class="ai-reference-price" aria-label="${escapeHtml(tr("Local price estimate, not an invoice", "本地参考估算，不是账单"))}">≈ ${formatReferenceUsd(reference.costUsd)}</span>`;
 }
 
+function codexCallerPanel(sources: Record<string, unknown>[], range: AiTimeRange, window: AnalysisTimeWindow): string {
+  const totals = projectCodexCallers(sources, range, window);
+  const total = [...totals.values()].reduce((sum, tokens) => sum + tokens, 0);
+  if (!total) {
+    const hasCallerHistory = sources.some((source) =>
+      asArray(asRecord(source.history).daily).some((row) => asArray(row.codex_callers).length > 0));
+    if (!hasCallerHistory) return "";
+  }
+  const label = (id: string): string => {
+    if (id === "__unattributed__") return tr("Caller not recorded", "未标明调用方");
+    if (id === "__other__") return tr("Other callers", "其他调用方");
+    return id;
+  };
+  const formatValue = (tokens: number): string => {
+    const share = 100 * tokens / total;
+    return `${formatTokens(tokens)} · ${share < 0.1 ? "≤0.1%" : `${share.toFixed(1)}%`}`;
+  };
+  return horizontalBars(
+    tr("Codex usage by caller", "按 Codex 调用方的用量"),
+    rangeLabel(range), totals, SOURCE_COLORS, label, undefined, formatValue, undefined,
+    { total: formatTokens(total), context: `${rangeLabel(range)} · ${tr("Session origin and isolated receipts", "会话来源与隔离回执")}` },
+    totals.size,
+  );
+}
+
 function renderOverview(usage: ProjectedUsage, providerSources: Record<string, unknown>[], range: AiTimeRange, window: AnalysisTimeWindow, visual: AiHistoryVisual): string {
   const sources = usage.sourceTotals;
   const selectedTotal = [...sources.values()].reduce((sum, value) => sum + value, 0);
   const reference = projectPriceReference(providerSources, usage, range, window);
-  return `<section class="ai-view-panel">${horizontalBars(tr("Usage by Agent", "按 Agent 的用量"), rangeLabel(range), sources, SOURCE_COLORS, undefined, undefined, undefined, (id) => modelReferenceAnnotations(providerSources, usage, range, "source", id) + performanceAnnotations(providerSources, "source", id, range), { total: formatTokens(selectedTotal), context: `${rangeLabel(range)} · ${sources.size} ${tr("Agents", "个 Agent")}`, reference })}${historyVisualControl(range, visual)}${usageHistory(usage.intervals, "source", range, window, visual, usage.undatedTotal, reference)}</section>`;
+  return `<section class="ai-view-panel">${horizontalBars(tr("Usage by Agent", "按 Agent 的用量"), rangeLabel(range), sources, SOURCE_COLORS, undefined, undefined, undefined, (id) => modelReferenceAnnotations(providerSources, usage, range, "source", id) + performanceAnnotations(providerSources, "source", id, range), { total: formatTokens(selectedTotal), context: `${rangeLabel(range)} · ${sources.size} ${tr("Agents", "个 Agent")}`, reference })}${codexCallerPanel(providerSources, range, window)}${historyVisualControl(range, visual)}${usageHistory(usage.intervals, "source", range, window, visual, usage.undatedTotal, reference)}</section>`;
 }
 
 function valueHistory(reference: PriceReference, range: AiTimeRange, window: AnalysisTimeWindow, visual: AiHistoryVisual): string {

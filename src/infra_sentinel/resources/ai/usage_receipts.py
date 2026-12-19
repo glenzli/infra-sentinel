@@ -11,12 +11,26 @@ from infra_sentinel.resources.ai.antigravity_pricing import (
     estimate_antigravity_text_api_cost, resolve_antigravity_reference,
 )
 from infra_sentinel.resources.ai.codex_pricing import estimate_standard_api_cost, resolve_standard_api_reference
+from infra_sentinel.resources.ai.codex_callers import add_caller_tokens, caller_name, caller_rows
 from infra_sentinel.resources.ai.claude_code_pricing import estimate_claude_code_text_api_cost
 from infra_sentinel.resources.ai.contract import (
     ai_usage_snapshot, daily_usage, detail_group, hourly_usage, localized,
     model_usage, pricing_day, token_metric, usage_window,
 )
 from infra_sentinel.resources.ai.pricing_catalog import PriceCatalogLookup, bundled_pricing_catalog
+
+
+def _codex_callers(rows: list[dict[str, Any]], period: str) -> dict[Any, list[dict[str, Any]]]:
+    totals: dict[Any, int] = {}
+    callers: dict[Any, dict[str, int]] = {}
+    for row in rows:
+        if row["client"] != "codex":
+            continue
+        key = row[period]
+        tokens = row["total_tokens"]
+        totals[key] = totals.get(key, 0) + tokens
+        add_caller_tokens(callers.setdefault(key, {}), caller_name(row.get("caller")), tokens)
+    return {key: caller_rows(total, callers[key]) for key, total in totals.items()}
 
 
 class CliUsageReceiptCollector:
@@ -124,6 +138,8 @@ class CliUsageReceiptCollector:
         for row in data["hourly"]:
             hour = hours.setdefault(row["epoch"], {})
             hour[row["model"]] = hour.get(row["model"], 0) + row["total_tokens"]
+        daily_callers = _codex_callers(rows, "date")
+        hourly_callers = _codex_callers(data["hourly"], "epoch")
         snapshot = ai_usage_snapshot(
             source_id=self.capability.source_id, label="CLI receipts", status="ok",
             observed_at=observed.isoformat(timespec="seconds"), collection_method="caller-reported-cli-usage-receipts",
@@ -144,9 +160,13 @@ class CliUsageReceiptCollector:
                 "Uses dated model references while preserving original IDs. Claude Code uses its dedicated scope; cache writes without a known TTL tariff remain unpriced. Output already includes reasoning. This is a text API reference, not the CLI provider's bill.",
                 "按日期匹配模型参考价，保留原始型号。Claude Code 使用独立价格范围；缓存写入缺少有效期费率时保留未估价，输出已含推理。这是文本 API 参考估算，不是 CLI 提供方账单。",
             ))],
-            confidence="medium", privacy="numeric-usage-and-hashed-event-identities-only",
-            daily_history=[daily_usage(day, sum(values.values()), [{"id": model, "tokens": tokens} for model, tokens in sorted(values.items())]) for day, values in sorted(days.items())],
-            hourly_history=[hourly_usage(hour, sum(values.values()), [{"id": model, "tokens": tokens} for model, tokens in sorted(values.items())]) for hour, values in sorted(hours.items())],
+            confidence="medium", privacy="numeric-usage-bounded-caller-and-hashed-event-identities",
+            daily_history=[daily_usage(day, sum(values.values()), [
+                {"id": model, "tokens": tokens} for model, tokens in sorted(values.items())
+            ], codex_callers=daily_callers.get(day, [])) for day, values in sorted(days.items())],
+            hourly_history=[hourly_usage(hour, sum(values.values()), [
+                {"id": model, "tokens": tokens} for model, tokens in sorted(values.items())
+            ], codex_callers=hourly_callers.get(hour, [])) for hour, values in sorted(hours.items())],
             hourly_method="receipt-completion-time",
             pricing_history=pricing,
         )

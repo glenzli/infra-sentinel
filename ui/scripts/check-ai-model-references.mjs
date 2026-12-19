@@ -29,7 +29,7 @@ function loadModule(name) {
 
 const { renderAiUsageResourcePage } = loadModule("./ai_usage_view");
 const { analysisTimeWindow } = loadModule("./analysis_time");
-const { canonicalModelId, projectUsage } = loadModule("./ai_usage_series");
+const { canonicalModelId, projectCodexCallers, projectUsage } = loadModule("./ai_usage_series");
 const { projectPriceReference } = loadModule("./ai_price_reference");
 const { setLocale } = loadModule("./i18n");
 const now = new Date(2026, 9, 22, 12);
@@ -72,6 +72,49 @@ function render(sources, range, mode = "overview", modelMeasure = "tokens", poin
 function annotations(html) {
   return [...html.matchAll(/<button[^>]*class="[^"]*ai-model-reference-tag\b[^>]*>[\s\S]*?<\/button>/g)]
     .map(([button]) => button).join("\n");
+}
+
+const callerRollouts = {
+  source_id: "codex", label: "Codex",
+  usage: { today: usageWindow(100), cumulative: usageWindow(200) },
+  history: { daily_available: true, daily: [
+    { date: dated(0), tokens: 100, codex_callers: [{ id: "Codex Desktop", tokens: 60 }, { id: "math-gauge", tokens: 40 }] },
+    { date: dated(6), tokens: 50, codex_callers: [{ id: "__unattributed__", tokens: 50 }] },
+    { date: dated(800), tokens: 50, codex_callers: [{ id: "old-caller", tokens: 50 }] },
+  ] },
+};
+const callerReceipts = {
+  source_id: "cli-receipts", label: "CLI receipts",
+  usage: { today: usageWindow(600), cumulative: usageWindow(640) },
+  history: { daily_available: true, daily: [
+    { date: dated(0), tokens: 600, codex_callers: [{ id: "math-gauge", tokens: 70 }, { id: "external-runner", tokens: 30 }] },
+    { date: dated(28), tokens: 40, codex_callers: [{ id: "external-runner", tokens: 40 }] },
+  ] },
+};
+for (const [range, expectedCallers] of Object.entries({
+  today: { "Codex Desktop": 60, "math-gauge": 110, "external-runner": 30 },
+  "7d": { "Codex Desktop": 60, "math-gauge": 110, "external-runner": 30, "__unattributed__": 50 },
+  "30d": { "Codex Desktop": 60, "math-gauge": 110, "external-runner": 70, "__unattributed__": 50 },
+  recorded: { "Codex Desktop": 60, "math-gauge": 110, "external-runner": 70, "__unattributed__": 50, "old-caller": 50 },
+})) {
+  const callers = projectCodexCallers([callerRollouts, callerReceipts], range, analysisTimeWindow(range, 3600, now));
+  assert.deepEqual(Object.fromEntries(callers), expectedCallers, range);
+}
+for (const locale of ["en", "zh"]) {
+  setLocale(locale);
+  const today = render([callerRollouts, callerReceipts], "today");
+  assert(today.includes(locale === "zh" ? "按 Codex 调用方的用量" : "Codex usage by caller"));
+  assert(today.includes("math-gauge") && today.includes("55.0%") && today.includes("external-runner"));
+  assert(!today.includes("old-caller"));
+  const all = render([callerRollouts, callerReceipts], "recorded");
+  assert(all.includes(locale === "zh" ? "未标明调用方" : "Caller not recorded"));
+  assert(all.includes("old-caller"));
+  const tiny = structuredClone(callerRollouts);
+  tiny.history.daily[0].tokens = 100_001;
+  tiny.history.daily[0].codex_callers = [{ id: "large-caller", tokens: 100_000 }, { id: "tiny-caller", tokens: 1 }];
+  tiny.usage.today.tokens = 100_001;
+  tiny.usage.cumulative.tokens = 100_101;
+  assert(render([tiny], "today").includes("≤0.1%"), "small positive caller shares stay visible");
 }
 
 const expected = {

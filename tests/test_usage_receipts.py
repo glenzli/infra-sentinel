@@ -26,7 +26,7 @@ from infra_sentinel.core.projection import build_infra_projection
 from infra_sentinel.metrics.usage_receipts import (
     RECEIPT_FILENAME, RECEIPT_SCHEMA, UsageReceiptStore, prepare_receipt, validate_receipt,
 )
-from infra_sentinel.resources.ai.isolated_cli_usage import codex_app_server_usage
+from infra_sentinel.resources.ai.isolated_cli_usage import codex_app_server_caller, codex_app_server_usage
 from infra_sentinel.resources.ai.usage_receipts import CliUsageReceiptCollector
 from infra_sentinel.resources.ai.pricing_catalog import bundled_pricing_catalog
 
@@ -213,6 +213,38 @@ class UsageReceiptTests(unittest.TestCase):
             if sys.platform != "win32":
                 self.assertEqual((root / RECEIPT_FILENAME).stat().st_mode & 0o777, 0o600)
 
+    def test_caller_is_optional_idempotent_and_only_counts_codex_receipts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = UsageReceiptStore(Path(temporary))
+            named = receipt()
+            named["caller"] = "math-gauge"
+            safe = prepare_receipt(named)
+            self.assertTrue(store.record(safe)["recorded"])
+            self.assertTrue(store.record(safe)["duplicate"])
+            with self.assertRaises(ValueError):
+                store.record({**safe, "caller": "different-app"})
+            store.record(prepare_receipt(receipt(event_id="unknown-caller-0002", completed_at=named["completed_at"])))
+            store.record(prepare_receipt(receipt(event_id="other-client-0003", client="agy", model="gemini-3.8-flash",
+                                                 completed_at=named["completed_at"])))
+            for value in ("", "/private/path", "account@example.com", "a" * 65, None):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    validate_receipt({**safe, "caller": value})
+            with self.assertRaises(ValueError):
+                validate_receipt({**safe, "client": "agy"})
+            summary = store.summary()
+            snapshot = CliUsageReceiptCollector(store.summary).collect(
+                CollectorContext({"epoch": datetime.now().timestamp()}, {}),
+            ).snapshot
+            daily = snapshot["history"]["daily"][0]
+            self.assertEqual(sum(row["total_tokens"] for row in summary["daily"]), 3 * 34044)
+            self.assertEqual(daily["tokens"], 3 * 34044)
+            self.assertEqual(daily["codex_callers"], [
+                {"id": "math-gauge", "tokens": 34044}, {"id": "__unattributed__", "tokens": 34044},
+            ])
+            self.assertEqual(snapshot["history"]["hourly"][0]["codex_callers"], daily["codex_callers"])
+            self.assertEqual(store.lookup("codex", named["event_id"])["caller"], "math-gauge")
+            self.assertNotIn("caller", store.lookup("codex", "unknown-caller-0002"))
+
     def test_absent_optional_counts_stay_absent_and_reads_do_not_create_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "not-created"
@@ -391,6 +423,32 @@ class UsageReceiptTests(unittest.TestCase):
             usage = codex_app_server_usage(BytesIO(app_server_capture(terminal=terminal)),
                                            thread_id="private-thread", turn_id="private-turn")
             self.assertEqual(usage["total_tokens"], 215)
+
+    def test_native_callback_reads_client_handshake_without_retaining_request(self) -> None:
+        initialize = {
+            "method": "initialize", "id": 1,
+            "params": {"clientInfo": {"name": "math-gauge", "title": "private-title", "version": "1.0"}},
+        }
+        handshake = (json.dumps(initialize) + "\n").encode()
+        self.assertEqual(codex_app_server_caller(BytesIO(handshake)), "math-gauge")
+        self.assertIsNone(codex_app_server_caller(BytesIO(app_server_capture())))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            capture = root / "native.ndjson"
+            capture.write_bytes(app_server_capture())
+            requests = root / "requests.ndjson"
+            requests.write_bytes(handshake)
+            arguments = ["--state-dir", str(root), "--wait-seconds", "0", "--codex-app-server", str(capture),
+                         "--app-server-requests", str(requests), "--isolated", "--attempt-id", "native-attempt-3",
+                         "--thread-id", "private-thread", "--turn-id", "private-turn", "--model", "gpt-6.2-sol",
+                         "--completed-at", datetime.now(timezone.utc).isoformat()]
+            with patch("sys.stdout", StringIO()):
+                self.assertEqual(cli_main(arguments), 0)
+            command = next((root / "commands").glob("*.request.json"))
+            self.assertEqual(json.loads(command.read_text())["payload"]["caller"], "math-gauge")
+            self.assertNotIn("private-title", command.read_text())
+            apply(root)
+            self.assertEqual(UsageReceiptStore(root).lookup("codex", "native-attempt-3")["caller"], "math-gauge")
 
 
 if __name__ == "__main__":

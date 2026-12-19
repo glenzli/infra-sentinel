@@ -100,7 +100,10 @@ def model_usage(
     return payload
 
 
-def daily_usage(day: str, tokens: int, models: list[dict[str, Any]]) -> dict[str, Any]:
+def daily_usage(
+    day: str, tokens: int, models: list[dict[str, Any]], *,
+    codex_callers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Create one provider-normalized calendar-day usage row.
 
     Providers may derive these rows differently, but consumers never need to
@@ -114,6 +117,7 @@ def daily_usage(day: str, tokens: int, models: list[dict[str, Any]]) -> dict[str
             {"id": str(model.get("id") or "unknown"), "tokens": max(0, int(model.get("tokens") or 0))}
             for model in models
         ],
+        **({"codex_callers": codex_callers} if codex_callers is not None else {}),
     }
 
 
@@ -123,6 +127,7 @@ def hourly_usage(
     models: list[dict[str, Any]],
     *,
     estimated: bool = False,
+    codex_callers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Create one current-day hour bucket without retaining source events."""
     return {
@@ -133,6 +138,7 @@ def hourly_usage(
             for model in models
         ],
         "estimated": bool(estimated),
+        **({"codex_callers": codex_callers} if codex_callers is not None else {}),
     }
 
 

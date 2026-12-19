@@ -29,6 +29,10 @@ Codex rollout token parsing, lineage-aware inherited-prefix suppression,
 scoped cross-file deduplication, durable request-increment ledger updates, and
 read-only reconstruction. The ledger retains daily totals, current-day hour
 buckets, and optional reported timing for each model's latest completed main-chat turn.
+`resources/ai/codex_callers.py` owns bounded application labels and the
+caller subtotal, including unlabelled historical usage. The rollout sampler
+uses the session originator only on accepted token increments. Provider history
+rows expose the Codex subset of caller counts alongside the existing model totals.
 `metrics/codex_ledger.py` owns SQLite import and transactional checkpoints. It
 stores file offsets, observed aggregates, and the exact fingerprint index
 together. Normal sampling looks up only fingerprints in the new tails and
@@ -50,7 +54,8 @@ policy. Explicit opt-in/configuration lives in `cli/codex_telemetry.py` and its
 setup use case, never in a collector. The Agent wires its lifecycle and the
 Codex collector consumes only safe diagnostic groups, independently of usage.
 `metrics/usage_receipts.py` owns strict counts-only admission, hashed attempt
-identities and the durable idempotent ledger for otherwise uncollected CLI runs.
+identities and the durable idempotent ledger for otherwise uncollected CLI runs,
+including an optional bounded Codex caller label.
 The sampling loop handles `ai.usage.receipt.record`. `cli/usage_receipts.py`
 routes native callbacks, publishes private commands, and reads acknowledgements. The
 read-only `resources/ai/usage_receipts.py` adapter receives grouped counts from
@@ -62,7 +67,11 @@ owns native session/model identity and rejects resumed cumulative snapshots;
 `cli/usage_receipts.py` submits only its validated counts. Native transcripts,
 provider identity claims, costs and timings never enter that ledger.
 `resources/ai/isolated_cli_usage.py` reconciles exact Codex app-server turn
-counts against native deltas. `resources/ai/antigravity.py` reuses its generation
+counts against native deltas and owns the volatile observer for isolated fresh
+threads. `cli/codex_app_server.py` launches native stdio and queues these
+receipts without retaining protocol records. The isolated observer keeps
+verified cumulative baselines and reads caller identity from the client
+handshake. `resources/ai/antigravity.py` reuses its generation
 reader for one fresh, caller-attested AGY conversation. The caller owns the
 original completion time, attempt identity, and isolation assertion.
 `resources/ai/claude_code_pricing.py` owns its dedicated, dated API references

@@ -2,9 +2,9 @@
 
 **中文** · [English](#english)
 
-当前源码版本为 [2.4.0](docs/releases/v2.4.0.md)。安装包按平台分别发布。
+当前源码版本为 [2.5.0](docs/releases/v2.5.0.md)。安装包按平台分别发布。
 
-macOS 稳定版 [2.4.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) · Windows 预览版 [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [更新日志](CHANGELOG.md)
+macOS 稳定版 [2.5.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) · Windows 预览版 [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [更新日志](CHANGELOG.md)
 
 Infra Sentinel 是一个本地桌面监控工具，用于查看网络流量、AI 客户端用量、本机资源、远端主机和服务状态。各类数据按来源和单位分别展示。
 
@@ -21,7 +21,7 @@ Windows 原生日常预览版提供 x64 安装包：支持桌面与托盘、AI �
 - **本机资源**：CPU、内存压力、Swap、磁盘吞吐、IOPS、容量、温度压力，以及尽力而为的 App 磁盘 I/O 归因。macOS 自动探测已安装的 `smartctl`，有可读 NVMe SMART 数据时补充 SSD 温度、寿命已用比例和累计读写量；每 10 分钟读取，不自动安装或提权。
 - **远端主机**：通过本机 `~/.ssh/config` Host 别名读取 Linux 网卡统计；可选接入 Xray 用户逻辑流量。
 - **上游状态**：OpenAI、Claude、DeepSeek、Kimi / Moonshot 和 Cursor 的公开官方状态页。
-- **本地设施**：通过 [Infra Protocol](https://github.com/glenzli/infra-protocol) 发现 PCP、Infer Runtime、Dev Mesh Observer 等兼容服务。
+- **本地设施**：通过 [Infra Protocol](https://github.com/glenzli/infra-protocol) 发现 Infer Runtime、Dev Mesh Observer 等兼容服务。
 
 ## 使用方式
 
@@ -30,6 +30,8 @@ Windows 原生日常预览版提供 x64 安装包：支持桌面与托盘、AI �
 ```text
 ~/Library/Application Support/Infra Sentinel/config.toml
 ```
+
+概览右上角的 Memory 快捷入口可直接打开本机 Memory Console（`http://127.0.0.1:4318/`）。
 
 Mihomo 默认自动发现。远端 VPS 在设置中填写已存在于 `~/.ssh/config` 的 Host 别名；App 只记录别名，不复制 SSH 密钥、密码或 `HostName`。
 
@@ -44,9 +46,11 @@ Xray 用户统计为可选功能。每个客户端需要独立的 `email` 标签
 
 ## AI 用量统计
 
-Codex 用量从本机 rollout JSONL 中读取每次请求的 `last_token_usage` 增量，不使用 `threads.tokens_used` 计算。统计会排除 fork 回放和跨文件重复记录。持久化数据只包含聚合用量、解析状态和去重标记，不包含任务内容。
+Codex 用量从本机 rollout JSONL 中读取每次请求的 `last_token_usage` 增量，不使用 `threads.tokens_used` 计算。统计会排除 fork 回放和跨文件重复记录。持久化数据只包含聚合用量、解析状态和去重标记，不包含任务内容。AI 用量总览按会话的 `originator` 与隔离回执中的调用方名称合并统计 Codex Token，支持今日、近 7 天、近 30 天和全部历史。缺少调用方信息的历史用量列为未标明。
 
-不落常规会话或使用临时状态目录的 Codex / AGY CLI 调用，以及尚未被其他来源统计的 Claude Code 调用，可由外层运行器提交[最小数字用量回执](docs/cli-usage-receipts.md)。回执独立记账，按稳定尝试编号去重，重启后保留；只保存模型、完成时间、计数和哈希编号。Claude Code 提供新会话终态的逐模型计数转换，包含缓存读取与写入，保留原生模型名，并使用独立的 API 参考价；缓存写入缺少有效期费率时保留未估价。此入口需要运行器显式接入，不自动发现调用，也不要重复提交已有来源记录的调用；不依赖遥测，不推算速度。
+不落常规会话或使用临时状态目录的 Codex / AGY CLI 调用，以及尚未被其他来源统计的 Claude Code 调用，可由外层运行器提交[最小数字用量回执](docs/cli-usage-receipts.md)。回执独立记账，按稳定尝试编号去重，重启后保留，并保存模型、完成时间、计数、哈希编号及可选的 Codex 调用方名称。Claude Code 提供新会话终态的逐模型计数转换，包含缓存读取与写入，保留原生模型名，并使用独立的 API 参考价；缓存写入缺少有效期费率时保留未估价。此入口需要运行器显式接入，不自动发现调用，也不要重复提交已有来源记录的调用；不依赖遥测，不推算速度。
+
+外部 Codex app-server 客户端可以通过 `initialize.clientInfo.name` 声明稳定的调用方名称。普通会话自动读取其创建来源，运行器也可以接入 `infra-sentinel-codex-app-server --isolated`，在独立的 stdio 调用完成每个可核验轮次时自动提交回执。[调用方识别与接入方式](docs/cli-usage-receipts.md#codex-app-server-callers)。
 
 隔离的 Codex app-server 和 AGY 运行可在结束时调用[原生回执入口](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy)。运行器传入原始完成时间和稳定尝试编号。排队后可按命令编号查询入账、重复或身份冲突结果，命令回执过期后仍可按尝试编号查询账本。
 
@@ -74,7 +78,7 @@ DSH 与 Antigravity 有有效流式计时时显示客户端流速，并配对同
 
 ![Infra Sentinel AI 用量](assets/ai-usage-zh.png)
 
-*当日 Token 小时桶与本地 API 参考价值；图中为匿名演示数据。*
+*按 Codex 调用方统计、当日 Token 小时桶与本地 API 参考价值，图中为匿名演示数据。*
 
 从旧版本升级时，Agent 会先备份旧 SQLite 和 Codex 检查点，重建当前仍可见的 Codex 历史，再替换旧的 Codex 指标。已记入聚合账本的历史不受后续删除任务影响；其他机器和升级前已删除的任务无法补录。
 
@@ -107,7 +111,7 @@ PYTHONPATH=src python3 -m infra_sentinel.cli.diagnostics --hours 24 --limit 50
 
 Windows x64 用户可从 [2.2.0-beta.1 预发布版](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) 下载安装程序和 SHA-256 校验文件。安装包未签名，包含 Agent 和 WebView2 引导程序；无需另装 Python、Node.js 或 Rust。已知限制见 [Windows 日常版](docs/windows.md)。
 
-从 [GitHub Release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) 或 [GitLab Release](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.4.0) 下载 Apple Silicon App ZIP 和 SHA-256 校验文件。升级时退出旧 App，替换 App 后重新打开。配置和历史保存在应用数据目录。
+从 [GitHub Release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) 或 [GitLab Release](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.5.0) 下载 Apple Silicon App ZIP 和 SHA-256 校验文件。升级时退出旧 App，替换 App 后重新打开。配置和历史保存在应用数据目录。
 
 当前桌面包支持 macOS 13+。预编译 App 使用 ad-hoc 签名，未经 Apple 公证；首次启动如被 macOS 拦截，可右键选择“打开”，或在“系统设置 → 隐私与安全性”中确认。
 
@@ -151,9 +155,9 @@ cd src-tauri && cargo test --offline
 
 [中文](#infra-sentinel)
 
-The current source version is [2.4.0](docs/releases/v2.4.0.md). Installers are published separately for each platform.
+The current source version is [2.5.0](docs/releases/v2.5.0.md). Installers are published separately for each platform.
 
-macOS stable [2.4.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) · Windows preview [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [Changelog](CHANGELOG.md)
+macOS stable [2.5.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) · Windows preview [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [Changelog](CHANGELOG.md)
 
 Infra Sentinel is a local desktop monitor for network traffic, local AI-client usage, host resources, remote hosts, and service status. Each source keeps its own units and accounting method.
 
@@ -168,7 +172,7 @@ A native Windows daily-use preview is available as an x64 installer, covering th
 - **Host resources**: CPU, memory pressure, swap, disk throughput, IOPS, capacity, thermal pressure, and best-effort per-app disk I/O attribution on macOS.
 - **Remote hosts**: Linux interface counters through an existing SSH Host alias, with optional Xray per-user logical traffic.
 - **Provider status**: public status pages for OpenAI, Claude, DeepSeek, Kimi / Moonshot, and Cursor.
-- **Local facilities**: PCP, Infer Runtime, Dev Mesh Observer, and other compatible services discovered through [Infra Protocol](https://github.com/glenzli/infra-protocol).
+- **Local facilities**: Infer Runtime, Dev Mesh Observer, and other compatible services discovered through [Infra Protocol](https://github.com/glenzli/infra-protocol).
 
 ### Running the app
 
@@ -178,13 +182,17 @@ The app manages the local sampling process and remains in the menu bar after its
 ~/Library/Application Support/Infra Sentinel/config.toml
 ```
 
+The Memory shortcut in the overview opens the local Memory Console at `http://127.0.0.1:4318/`.
+
 Mihomo is discovered automatically. Remote hosts are configured by an existing `~/.ssh/config` Host alias; Infra Sentinel records the alias without copying SSH keys, passwords, or `HostName`. Xray user statistics are optional and require a separate `email` label for each client. StatsService should listen only on the remote loopback interface.
 
 ### AI usage accounting
 
-Codex usage is calculated from per-request `last_token_usage` increments in local rollout JSONL. `threads.tokens_used` is not used. Fork replay and duplicate records across files are removed. The persistent ledger contains aggregate usage, parser state, and deduplication markers, but no task content.
+Codex usage is calculated from per-request `last_token_usage` increments in local rollout JSONL. `threads.tokens_used` is not used. Fork replay and duplicate records across files are removed. The persistent ledger contains aggregate usage, parser state, and deduplication markers, but no task content. The AI usage overview combines session originators and isolated Codex receipt caller names across the selected calendar range. History without caller metadata remains unlabelled.
 
-Codex/AGY CLI runs without persistent sessions or using temporary state, and otherwise uncollected Claude Code runs, can submit [minimal numeric usage receipts](docs/cli-usage-receipts.md) through their outer runner. A separate ledger deduplicates stable attempt identities across retries and restarts, retaining only model, completion time, counters and hashed identity. The Claude Code adapter converts fresh-session terminal counts per native model, including cache reads and writes, with dedicated dated API references. Cache writes without a known TTL tariff remain unpriced. This requires explicit runner integration; calls are not auto-discovered. Do not resubmit calls already counted by another source. Receipts need no telemetry and do not infer speed.
+Codex/AGY CLI runs without persistent sessions or using temporary state, and otherwise uncollected Claude Code runs, can submit [minimal numeric usage receipts](docs/cli-usage-receipts.md) through their outer runner. A separate ledger deduplicates stable attempt identities across retries and restarts, retaining model, completion time, counters, hashed identity and an optional Codex caller name. The Claude Code adapter converts fresh-session terminal counts per native model, including cache reads and writes, with dedicated dated API references. Cache writes without a known TTL tariff remain unpriced. This requires explicit runner integration; calls are not auto-discovered. Do not resubmit calls already counted by another source. Receipts need no telemetry and do not infer speed.
+
+External Codex app-server clients can declare stable names through `initialize.clientInfo.name`. Ordinary rollouts expose their recorded thread origin. Runners can launch independent stdio calls through `infra-sentinel-codex-app-server --isolated` to queue receipts automatically for each reconciled terminal turn. [Caller attribution and integration](docs/cli-usage-receipts.md#codex-app-server-callers).
 
 Outer runners can invoke [native post-run callbacks](docs/cli-usage-receipts.md#post-run-callbacks-for-codex-app-server-and-agy) for isolated Codex app-server and AGY runs. Use the command ID to check queued delivery and its result. The original attempt ID looks up the durable receipt after the command reply expires.
 
@@ -212,7 +220,7 @@ The current day is displayed in hourly buckets. Timestamped sources use event ti
 
 ![Infra Sentinel AI usage](assets/ai-usage-en.png)
 
-*Hourly Token buckets and local API reference value for the current day, using anonymous demo data.*
+*Codex caller totals, hourly Token buckets and local API reference value for the current day, using anonymous demo data.*
 
 When upgrading from the legacy accounting format, the Agent backs up the old SQLite store and Codex checkpoints, rebuilds the Codex history still visible on this machine, and replaces the old Codex metrics. History already captured in the aggregate ledger remains after a task is deleted. Data from other machines and tasks deleted before the upgrade cannot be recovered.
 
@@ -245,7 +253,7 @@ The packaged `infra-agent --diagnostics` also reads existing state without start
 
 Windows x64 users can download the unsigned installer and SHA-256 checksum from the [2.2.0-beta.1 pre-release](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1). It bundles the Agent and WebView2 bootstrapper; Python, Node.js and Rust are not required. See the [Windows notes](docs/windows.md) for preview limits.
 
-Download the Apple Silicon App ZIP and SHA-256 checksum from [GitHub Releases](https://github.com/glenzli/infra-sentinel/releases/tag/v2.4.0) or [GitLab Releases](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.4.0). To upgrade, quit the running app, replace the app bundle and reopen it. Configuration and history live in the application data directory.
+Download the Apple Silicon App ZIP and SHA-256 checksum from [GitHub Releases](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) or [GitLab Releases](https://gitlab.com/glenzli/infra-sentinel/-/releases/v2.5.0). To upgrade, quit the running app, replace the app bundle and reopen it. Configuration and history live in the application data directory.
 
 The desktop package supports macOS 13+. Prebuilt apps use ad-hoc signing and are not notarized by Apple. Building from source requires Xcode Command Line Tools, Rust, Node.js LTS, Python 3.11+, and PyInstaller:
 

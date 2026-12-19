@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "infra-sentinel-agent"
-version = "2.4.0"
+version = "2.5.0"
 description = "Local-first resource observation sidecar for Infra Sentinel"
 requires-python = ">=3.11"
 dependencies = ["certifi>=2026.1.4"]
@@ -20,6 +20,7 @@ infra-sentinel-snapshot = "infra_sentinel.cli.snapshot:main"
 infra-sentinel-codex-audit = "infra_sentinel.cli.codex_usage_audit:main"
 infra-sentinel-diagnostics = "infra_sentinel.cli.diagnostics:main"
 infra-sentinel-cli-usage = "infra_sentinel.cli.usage_receipts:main"
+infra-sentinel-codex-app-server = "infra_sentinel.cli.codex_app_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

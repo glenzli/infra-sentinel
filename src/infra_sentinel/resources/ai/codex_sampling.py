@@ -24,6 +24,8 @@ import os
 from pathlib import Path
 from typing import Any, Iterable
 
+from infra_sentinel.resources.ai.codex_callers import OTHER_CALLERS, add_caller_tokens, caller_name
+
 
 LEDGER_SCHEMA = "20260824.4"
 MAX_LEDGER_SCAN_BYTES = 64 * 1024 * 1024
@@ -161,11 +163,13 @@ class RolloutAuditDay:
     inherited_snapshots: int = 0
     counter_resets: int = 0
     delta_last_mismatches: int = 0
+    caller_tokens: dict[str, int] = field(default_factory=dict)
 
     def as_payload(self) -> dict[str, Any]:
         return {
             **self.composition.as_payload(),
             "source_tokens": dict(sorted(self.source_tokens.items())),
+            "caller_tokens": dict(sorted(self.caller_tokens.items())),
             "token_records": self.token_records,
             "duplicate_snapshots": self.duplicate_snapshots,
             "inherited_snapshots": self.inherited_snapshots,
@@ -176,6 +180,11 @@ class RolloutAuditDay:
     @classmethod
     def from_payload(cls, raw: object) -> "RolloutAuditDay":
         payload = raw if isinstance(raw, dict) else {}
+        callers: dict[str, int] = {}
+        raw_callers = payload.get("caller_tokens")
+        if isinstance(raw_callers, dict):
+            for caller, tokens in raw_callers.items():
+                add_caller_tokens(callers, OTHER_CALLERS if caller == OTHER_CALLERS else caller_name(caller), _integer(tokens))
         return cls(
             composition=TokenComposition.from_payload(payload),
             source_tokens={
@@ -188,6 +197,7 @@ class RolloutAuditDay:
             inherited_snapshots=_integer(payload.get("inherited_snapshots")),
             counter_resets=_integer(payload.get("counter_resets")),
             delta_last_mismatches=_integer(payload.get("delta_last_mismatches")),
+            caller_tokens=callers,
         )
 
 
@@ -236,6 +246,7 @@ class LedgerIncrement:
     inherited: bool = False
     reset: bool = False
     delta_last_mismatch: bool = False
+    caller: str | None = None
 
 
 @dataclass(frozen=True)
@@ -267,10 +278,11 @@ class _NewFingerprints:
 
 @dataclass(frozen=True)
 class RolloutIdentity:
-    """Irreversible lineage metadata needed to suppress inherited history."""
+    """Opaque lineage and the application identity of the rollout header."""
 
     session: str
     parent: str | None
+    caller: str | None = None
 
 
 @dataclass
@@ -279,6 +291,7 @@ class RolloutParseState:
 
     model: str = "unknown"
     source: str = "unknown"
+    caller: str | None = None
     previous: dict[str, int] | None = None
     session: str | None = None
     parent: str | None = None
@@ -768,6 +781,7 @@ def _ingest_ledger_file_tail(
                         inherited=event.inherited,
                         reset=event.reset,
                         delta_last_mismatch=event.delta_last_mismatch,
+                        caller=state.caller,
                     ))
     except OSError:
         return offset, _ledger_file_from_payload(stored), [], True
@@ -803,12 +817,14 @@ def _add_ledger_increment(
         return
     day.composition.add(increment.model, increment.usage)
     day.source_tokens[increment.source] = day.source_tokens.get(increment.source, 0) + increment.usage["total_tokens"]
+    add_caller_tokens(day.caller_tokens, increment.caller, increment.usage["total_tokens"])
     if increment.day == current_day:
         hour_key = _increment_hour(increment)
         hour = ledger.hours.setdefault(hour_key, RolloutAuditDay())
         hour.token_records += 1
         hour.composition.add(increment.model, increment.usage)
         hour.source_tokens[increment.source] = hour.source_tokens.get(increment.source, 0) + increment.usage["total_tokens"]
+        add_caller_tokens(hour.caller_tokens, increment.caller, increment.usage["total_tokens"])
 
 
 def _audit_rollout_file(
@@ -822,7 +838,7 @@ def _audit_rollout_file(
     seen_dedup_keys: set[str],
     byte_limit: int | None = None,
 ) -> tuple[int, bool]:
-    state = RolloutParseState(session=identity.session, parent=identity.parent)
+    state = RolloutParseState(session=identity.session, parent=identity.parent, caller=identity.caller)
     scanned_bytes = 0
     has_usage = False
     with path.open("rb") as handle:
@@ -858,6 +874,7 @@ def _audit_rollout_file(
                 if event.usage["total_tokens"] > 0:
                     day.composition.add(event.model, event.usage)
                     day.source_tokens[event.source] = day.source_tokens.get(event.source, 0) + event.usage["total_tokens"]
+                    add_caller_tokens(day.caller_tokens, state.caller, event.usage["total_tokens"])
                     has_usage = True
     return scanned_bytes, has_usage
 
@@ -919,6 +936,8 @@ def _consume_rollout_record(
             and identifier_marker == state.child_session
             and not state.fork_waiting
         )
+        if "originator" in payload or (identifier_marker is not None and identifier_marker != state.session):
+            state.caller = caller_name(payload.get("originator"))
         if identifier_marker:
             state.session = identifier_marker
         if parent_identifier:
@@ -1286,7 +1305,7 @@ def _event_timestamp(value: object, timezone: tzinfo) -> datetime | None:
 
 
 def _rollout_identity(path: Path) -> RolloutIdentity:
-    """Read only opaque lineage identifiers from the rollout header."""
+    """Read opaque lineage identifiers and a bounded caller from the header."""
     fallback = _opaque_marker("file", path.name)
     try:
         with path.open("rb") as handle:
@@ -1303,6 +1322,7 @@ def _rollout_identity(path: Path) -> RolloutIdentity:
                 return RolloutIdentity(
                     _opaque_marker("session", identifier) if identifier else fallback,
                     _opaque_marker("session", parent) if parent else None,
+                    caller_name(payload.get("originator")),
                 )
     except OSError:
         pass
@@ -1340,11 +1360,14 @@ def _usage_from_payload(raw: object) -> dict[str, int] | None:
 def _parse_state_from_payload(raw: object, identity: RolloutIdentity) -> RolloutParseState:
     payload = raw if isinstance(raw, dict) else {}
     task_turns = payload.get("task_started_turns")
+    session = str(payload.get("session")) if _valid_marker(payload.get("session")) else identity.session
+    header_caller = identity.caller if session == identity.session else None
     return RolloutParseState(
         model=_model_or_unknown(payload.get("model")),
         source=_source_or_unknown(payload.get("source")),
+        caller=caller_name(payload["caller"]) if "caller" in payload else header_caller,
         previous=_usage_from_payload(payload.get("previous")),
-        session=str(payload.get("session")) if _valid_marker(payload.get("session")) else identity.session,
+        session=session,
         parent=str(payload.get("parent")) if _valid_marker(payload.get("parent")) else identity.parent,
         fork_waiting=bool(payload.get("fork_waiting")),
         child_session=str(payload.get("child_session")) if _valid_marker(payload.get("child_session")) else None,
@@ -1369,6 +1392,7 @@ def _parse_state_as_payload(state: RolloutParseState) -> dict[str, Any]:
     return {
         "model": state.model,
         "source": state.source,
+        "caller": state.caller,
         "previous": state.previous,
         "session": state.session,
         "parent": state.parent,
@@ -1399,6 +1423,10 @@ def _ledger_file_from_payload(raw: object) -> dict[str, Any]:
     )))
     if "latest_turn_timings" not in payload:
         state.pop("latest_turn_timings", None)
+    if "caller" not in payload:
+        # A pre-attribution checkpoint must consult its original rollout header
+        # when the next tail arrives.
+        state.pop("caller", None)
     backfill = payload.get("timing_backfill")
     if isinstance(backfill, dict):
         state["timing_backfill"] = {

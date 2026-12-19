@@ -955,12 +955,26 @@ def main() -> int:
     mode.add_argument("--codex-telemetry", choices=("enable", "disable", "status"), help="配置本机 Codex 请求遥测")
     mode.add_argument("--record-cli-usage", type=Path, metavar="JSON_FILE", help="提交尚未由其他来源统计的 CLI 最小 Token 用量回执；- 表示标准输入")
     mode.add_argument("--cli-usage", nargs=argparse.REMAINDER, metavar="ARGS", help="提交或查询隔离运行的用量回执；--cli-usage --help 查看选项")
+    mode.add_argument("--track-codex-app-server", nargs=argparse.REMAINDER, metavar="ARGS", help="启动 stdio Codex app-server 并追踪调用方")
     parser.add_argument("--diagnostics-query", metavar="JSON", help="诊断查询条件，仅与 --diagnostics 一起使用")
-    args = parser.parse_args()
+    args, remaining = parser.parse_known_args()
+    if remaining:
+        # argparse stops an optional REMAINDER at a literal --. Preserve the
+        # nested launcher's native argv separator without loosening other modes.
+        if args.track_codex_app_server is None or remaining[0] != "--":
+            parser.error("unrecognized arguments: " + " ".join(remaining))
+        args.track_codex_app_server.extend(remaining)
     if args.diagnostics_query is not None and not args.diagnostics:
         parser.error("--diagnostics-query requires --diagnostics")
     try:
         config_path = args.config or default_config_path()
+        if args.track_codex_app_server is not None:
+            from infra_sentinel.cli.codex_app_server import main as app_server_main
+            server_args = []
+            if args.config is not None:
+                server_args.extend(["--config", str(args.config)])
+            server_args.extend(args.track_codex_app_server)
+            return app_server_main(server_args)
         if args.record_cli_usage is not None or args.cli_usage is not None:
             from infra_sentinel.cli.usage_receipts import main as receipt_main
             receipt_args = []

@@ -14,6 +14,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.resources.ai.codex_sampling import (  # noqa: E402
     CodexRolloutLedger,
+    RolloutAuditDay,
     discover_codex_rollout_roots,
     audit_codex_rollouts,
     audit_codex_rollout_ledger,
@@ -23,6 +24,7 @@ from infra_sentinel.resources.ai.codex_sampling import (  # noqa: E402
     update_codex_rollout_ledger,
 )
 from infra_sentinel.resources.ai.codex_pricing import estimate_standard_api_cost  # noqa: E402
+from infra_sentinel.resources.ai.codex_callers import MAX_CODEX_CALLERS, add_caller_tokens, caller_rows
 
 
 NOW = datetime(2026, 8, 22, 12, tzinfo=timezone.utc)
@@ -64,6 +66,33 @@ def cumulative_usage(last_total: int, cumulative_total: int, timestamp: str) -> 
 
 
 class CodexJsonlSamplingTests(unittest.TestCase):
+    def test_callers_are_bounded_additive_and_preserve_unlabelled_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, (caller, tokens) in enumerate([
+                ("Codex Desktop", 100), ("math-gauge", 45), ("/private/path", 15),
+            ]):
+                source = root / f"rollout-{index}.jsonl"
+                usage = cumulative_usage(tokens, tokens, "2026-08-22T01:00:00Z")
+                source.write_text(
+                    record("session_meta", {"id": f"private-session-{index}", "originator": caller})
+                    + context("gpt-5.6-sol") + usage + usage,
+                )
+            ledger = rebuild_codex_rollout_ledger([root], timezone=timezone.utc, now=NOW)
+            audit = audit_codex_rollout_ledger([root], ledger, timezone=timezone.utc)
+            for day in (ledger.days["2026-08-22"], audit.days["2026-08-22"], next(iter(ledger.hours.values()))):
+                self.assertEqual(day.composition.total_tokens, 160)
+                self.assertEqual(caller_rows(160, day.caller_tokens), [
+                    {"id": "Codex Desktop", "tokens": 100}, {"id": "math-gauge", "tokens": 45},
+                    {"id": "__unattributed__", "tokens": 15},
+                ])
+            self.assertNotIn("/private/path", json.dumps(ledger.as_payload()))
+        bounded = RolloutAuditDay()
+        for index in range(MAX_CODEX_CALLERS + 3):
+            add_caller_tokens(bounded.caller_tokens, f"caller-{index}", 1)
+        self.assertEqual(bounded.caller_tokens["__other__"], 3)
+        self.assertEqual(RolloutAuditDay.from_payload(bounded.as_payload()).caller_tokens, bounded.caller_tokens)
+
     def test_checkpoint_audit_replays_source_prefix_without_trusting_stored_totals(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -261,7 +290,7 @@ class CodexJsonlSamplingTests(unittest.TestCase):
             root = Path(temporary) / "sessions"
             root.mkdir()
             (root / "rollout-root.jsonl").write_text(
-                record("session_meta", {"id": root_id, "thread_source": "user"})
+                record("session_meta", {"id": root_id, "thread_source": "user", "originator": "Codex Desktop"})
                 + context("gpt-5.6-sol")
                 + cumulative_usage(100, 100, "2026-08-22T01:00:00Z")
                 + cumulative_usage(50, 150, "2026-08-22T01:01:00Z"),
@@ -269,9 +298,9 @@ class CodexJsonlSamplingTests(unittest.TestCase):
             )
             (root / "rollout-child.jsonl").write_text(
                 record("session_meta", {
-                    "id": child_id, "parent_thread_id": root_id, "thread_source": "subagent",
+                    "id": child_id, "parent_thread_id": root_id, "thread_source": "subagent", "originator": "math-gauge",
                 })
-                + record("session_meta", {"id": root_id, "thread_source": "user"})
+                + record("session_meta", {"id": root_id, "thread_source": "user", "originator": "Codex Desktop"})
                 + cumulative_usage(100, 100, "2026-08-22T02:00:00Z")
                 + cumulative_usage(50, 150, "2026-08-22T02:00:01Z")
                 + task_started(child_turn, "2026-08-22T02:00:01.500Z")
@@ -281,9 +310,9 @@ class CodexJsonlSamplingTests(unittest.TestCase):
             )
             (root / "rollout-grandchild.jsonl").write_text(
                 record("session_meta", {
-                    "id": grandchild_id, "parent_thread_id": child_id, "thread_source": "subagent",
+                    "id": grandchild_id, "parent_thread_id": child_id, "thread_source": "subagent", "originator": "math-gauge",
                 })
-                + record("session_meta", {"id": child_id, "forked_from_id": root_id, "thread_source": "subagent"})
+                + record("session_meta", {"id": child_id, "forked_from_id": root_id, "thread_source": "subagent", "originator": "Codex Desktop"})
                 + cumulative_usage(100, 100, "2026-08-22T03:00:00Z")
                 + cumulative_usage(50, 150, "2026-08-22T03:00:01Z")
                 + cumulative_usage(30, 180, "2026-08-22T03:00:02Z")
@@ -300,6 +329,7 @@ class CodexJsonlSamplingTests(unittest.TestCase):
         day = audit.days["2026-08-22"]
         self.assertEqual(day.composition.total_tokens, 200)
         self.assertEqual(day.source_tokens, {"subagent": 50, "user": 150})
+        self.assertEqual(day.caller_tokens, {"Codex Desktop": 150, "math-gauge": 50})
         self.assertEqual(day.inherited_snapshots, 5)
         self.assertEqual(day.composition.events, 4)
 

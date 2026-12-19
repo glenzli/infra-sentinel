@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.0 — 2026-12-19
+
+macOS stable release for Apple Silicon on macOS 13+. The published Windows preview remains 2.2.0-beta.1.
+
+### Added
+
+- Attribute local Codex rollout usage and isolated CLI receipts to named callers. The AI usage overview shows caller Token totals and shares for the selected range.
+- Add an opt-in stdio Codex app-server launcher and automatic isolated receipts for reconciled native terminal turns. Existing native callbacks accept a caller name from the initial handshake or an explicit application label.
+- Add a Memory Console shortcut to the overview.
+
+### Changed
+
+- Retain unlabelled historical Codex usage and preserve existing ledger counters, deduplication and price references during upgrades.
+- Bundle the independent API price catalog version 2026.12.16.1.
+- Use distinct colors for the additional AI usage sources and consistent 24-hour chart labels.
+- Clarify the Memory navigation and legacy PCP facility-discovery integration, and refresh the anonymous desktop screenshots.
+
 ## 2.4.0 — 2026-12-12
 
 macOS stable release for Apple Silicon on macOS 13+. The published Windows preview remains 2.2.0-beta.1.

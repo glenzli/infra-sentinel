@@ -337,6 +337,29 @@ export function modelTotalsForSource(
     : aggregateByModel(intervals);
 }
 
+/** Codex caller rows are a subset of provider totals, including isolated receipts. */
+export function projectCodexCallers(
+  providerSources: Record<string, unknown>[], range: AnalysisTimeRange, window: AnalysisTimeWindow,
+): Map<string, number> {
+  const totals = new Map<string, number>();
+  const start = localDayEpoch(window.sinceEpoch);
+  const end = localDayEpoch(window.untilEpoch);
+  for (const source of providerSources) {
+    for (const row of asArray(asRecord(source.history).daily)) {
+      const day = String(row.date ?? "");
+      const epoch = new Date(`${day}T00:00:00`).getTime() / 1_000;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(epoch)) continue;
+      if (epoch > end || (range !== "recorded" && epoch < start)) continue;
+      for (const caller of asArray(row.codex_callers)) {
+        const id = typeof caller.id === "string" ? caller.id : "";
+        const tokens = number(caller.tokens);
+        if (id && tokens > 0) totals.set(id, (totals.get(id) ?? 0) + tokens);
+      }
+    }
+  }
+  return totals;
+}
+
 /**
  * Normalize source-specific observability into one UI contract.
  *

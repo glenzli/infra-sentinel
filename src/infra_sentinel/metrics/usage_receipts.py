@@ -1,8 +1,9 @@
 """Counts-only CLI receipt admission and Agent-owned, idempotent storage.
 
 This ledger is separate from discovered session histories. Only an outer caller
-that knows its run is not counted elsewhere may submit a receipt. No raw event identifier,
-source artifact, prompt, response, argv, or timing is retained.
+that knows its run is not counted elsewhere may submit a receipt. Codex may
+include a bounded application name. No raw event identifier, source artifact,
+prompt, response, argv, or timing is retained.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import re
 import sqlite3
 import time
 from typing import Any
+
+from infra_sentinel.resources.ai.codex_callers import caller_name
 
 
 RECEIPT_SCHEMA = "infra-sentinel.cli-usage.v1"
@@ -34,7 +37,7 @@ class UsageReceiptConflict(ValueError):
 
 def validate_receipt(raw: Any, *, now_epoch: float | None = None) -> dict[str, Any]:
     """Validate the same strict numeric allowlist at every trust boundary."""
-    if not isinstance(raw, dict) or set(raw) != _FIELDS:
+    if not isinstance(raw, dict) or not _FIELDS <= set(raw) or set(raw) - _FIELDS - {"caller"}:
         raise ValueError("receipt fields do not match the counts-only contract")
     if len(json.dumps(raw, separators=(",", ":")).encode("utf-8")) > MAX_RECEIPT_BYTES:
         raise ValueError("receipt exceeds 4096 bytes")
@@ -42,6 +45,8 @@ def validate_receipt(raw: Any, *, now_epoch: float | None = None) -> dict[str, A
         raise ValueError("unsupported CLI usage receipt schema")
     if raw["client"] not in RECEIPT_CLIENTS or raw["model_basis"] not in ("reported", "requested"):
         raise ValueError("invalid client or model provenance")
+    if "caller" in raw and (raw["client"] != "codex" or caller_name(raw["caller"]) is None):
+        raise ValueError("caller must be a bounded Codex application name")
     if raw["coverage"] != "isolated" and not (raw["client"] == "claude-code" and raw["coverage"] == "uncollected"):
         raise ValueError("receipt coverage must exclude usage already counted by another source")
     if not isinstance(raw["event_hash"], str) or not re.fullmatch(r"[0-9a-f]{64}", raw["event_hash"]):
@@ -107,14 +112,16 @@ class UsageReceiptStore:
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             connection.execute("PRAGMA query_only = ON")
             row = connection.execute("""
-                SELECT model, completed_epoch, total_tokens FROM usage_receipts WHERE event_hash = ?
+                SELECT model, completed_epoch, total_tokens, json_extract(canonical_json, '$.caller')
+                FROM usage_receipts WHERE event_hash = ?
             """, (event_hash,)).fetchone()
         if row is None:
             return None
-        model, completed, total = row
+        model, completed, total, caller = row
         return {
             "recorded": True, "client": client, "model": model, "total_tokens": total,
             "completed_at": datetime.fromtimestamp(completed, timezone.utc).isoformat(),
+            **({"caller": caller} if caller_name(caller) is not None else {}),
         }
 
     def record(self, raw: Any) -> dict[str, Any]:
@@ -160,9 +167,15 @@ class UsageReceiptStore:
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
-            fields = "client, model, model_basis, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(total_tokens) AS total_tokens, COUNT(*) AS receipts"
-            daily = [dict(row) for row in connection.execute(f"SELECT local_day AS date, {fields} FROM usage_receipts GROUP BY local_day, client, model, model_basis ORDER BY local_day, client, model")]
-            hourly = [dict(row) for row in connection.execute(f"SELECT local_hour AS epoch, {fields} FROM usage_receipts WHERE local_day = ? GROUP BY local_hour, client, model, model_basis ORDER BY local_hour", (current_day,))]
+            fields = """client, model, model_basis, json_extract(canonical_json, '$.caller') AS caller,
+                SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                SUM(total_tokens) AS total_tokens, COUNT(*) AS receipts"""
+            daily = [dict(row) for row in connection.execute(f"""SELECT local_day AS date, {fields}
+                FROM usage_receipts GROUP BY local_day, client, model, model_basis, caller
+                ORDER BY local_day, client, model, model_basis, caller""")]
+            hourly = [dict(row) for row in connection.execute(f"""SELECT local_hour AS epoch, {fields}
+                FROM usage_receipts WHERE local_day = ? GROUP BY local_hour, client, model, model_basis, caller
+                ORDER BY local_hour, client, model, model_basis, caller""", (current_day,))]
             # Keep unknown cache fields separate from known zero. This reads
             # the existing numeric receipt bodies without rewriting history.
             pricing = [dict(row) for row in connection.execute("""

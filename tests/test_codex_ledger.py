@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.metrics.codex_ledger import CodexLedgerStore
+from infra_sentinel.resources.ai.codex_callers import caller_rows
 from infra_sentinel.resources.ai.codex_sampling import rebuild_codex_rollout_ledger, save_codex_rollout_ledger
 
 
@@ -74,6 +75,31 @@ class CodexLedgerStoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*), MIN(length(hash)) FROM codex_fingerprints").fetchone(), (3, 32))
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_old_checkpoint_attributes_new_tails_without_reclassifying_history(self) -> None:
+        header = json.dumps({
+            "type": "session_meta",
+            "payload": {"id": "private-session", "originator": "math-gauge", "thread_source": "user"},
+        }) + "\n"
+        self.source.write_text(header + usage_event(100, 100))
+        old = self.seed_legacy().as_payload()
+        for item in [*old["days"].values(), *old["hours"].values()]:
+            item.pop("caller_tokens")
+        for item in old["files"].values():
+            item.pop("caller")
+        self.store.legacy_path.write_text(json.dumps(old))
+        ledger = self.store.open_or_import()
+        self.append(35, 135)
+        result = self.store.scan(ledger, (self.rollouts,), timezone=timezone.utc, now=NOW)
+        self.assertEqual([increment.caller for increment in result.increments], ["math-gauge"])
+        restarted = self.store.open_or_import()
+        self.assertEqual(restarted.cumulative().total_tokens, 335)
+        day = restarted.days["2026-08-24"]
+        self.assertEqual(caller_rows(day.composition.total_tokens, day.caller_tokens), [
+            {"id": "math-gauge", "tokens": 35}, {"id": "__unattributed__", "tokens": 300},
+        ])
+        self.assertEqual(self.store.scan(restarted, (self.rollouts,), timezone=timezone.utc, now=NOW).increments, ())
+        self.assertEqual(self.store.load().days["2026-08-24"].caller_tokens, {"math-gauge": 35})
 
     def test_failed_transaction_leaves_offsets_totals_and_dedup_unchanged(self) -> None:
         original = self.seed_legacy()

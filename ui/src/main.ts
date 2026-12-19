@@ -116,10 +116,12 @@ function renderProjection(projection: AgentProjection): void {
   const upstreamStatus = projection.infra.resources.find((resource) => resource.enabled && resource.id === "upstream_status");
   const sources = network ? projection.infra.sources.filter((source) => source.resource_id === network.id) : [];
   const aiSources = aiUsage ? projection.infra.sources.filter((source) => source.resource_id === aiUsage.id) : [];
-  const back = activeView === "overview" ? "" : activeView === "ai_methodology"
-    ? `<button class="button button--subtle" data-ai-methodology-back><span>← ${tr("AI usage", "AI 用量")}</span></button>`
-    : `<button class="button button--subtle" id="back"><span>← ${tr("Overview", "概览")}</span></button>`;
-  const navigation = `${back}<button class="button button--subtle" id="settings"><span>${tr("Settings", "设置")}</span></button><button class="button button--subtle" id="refresh"><span>${tr("Refresh", "刷新")}</span></button>${activeView === "network" ? `<button class="button button--danger" id="reset"><span>${tr("Reset totals", "重置统计")}</span></button>` : ""}`;
+  const pageNavigation = activeView === "overview"
+    ? `<button class="button button--subtle" type="button" data-console-url="http://127.0.0.1:4318/"><span>Memory</span></button>`
+    : activeView === "ai_methodology"
+      ? `<button class="button button--subtle" data-ai-methodology-back><span>← ${tr("AI usage", "AI 用量")}</span></button>`
+      : `<button class="button button--subtle" id="back"><span>← ${tr("Overview", "概览")}</span></button>`;
+  const navigation = `${pageNavigation}<button class="button button--subtle" id="settings"><span>${tr("Settings", "设置")}</span></button><button class="button button--subtle" id="refresh"><span>${tr("Refresh", "刷新")}</span></button>${activeView === "network" ? `<button class="button button--danger" id="reset"><span>${tr("Reset totals", "重置统计")}</span></button>` : ""}`;
   const selectedFacility = projection.infra.facilities?.items.find((facility) => facility.id === selectedFacilityId);
   const content = activeView === "network" && network
     ? renderNetworkResourcePage(projection, network, sources, networkAnalysis.snapshot())
