@@ -60,6 +60,23 @@ function freshnessLabel(data?: DiagnosticsProjection): string {
   return tr("Freshness unknown", "时效未知");
 }
 
+function applyPendingWindow(data?: DiagnosticsProjection): DiagnosticsProjection | undefined {
+  if (data?.available !== true || !data.active?.length) return data;
+  // A recovery checkpoint can outlive the pending window while the Agent is offline.
+  const cutoff = Date.now() - (data.unobserved_pending_seconds ?? 7 * 86_400) * 1_000;
+  const active: ActiveDiagnostic[] = [];
+  const longUnobserved = [...(data.long_unobserved ?? [])];
+  for (const item of data.active) {
+    if (Date.parse(item.observed_at) <= cutoff) {
+      longUnobserved.push({ ...item, observation_status: item.observation_status === "observed" ? "unknown" : item.observation_status });
+    } else {
+      active.push(item);
+    }
+  }
+  return active.length === data.active.length
+    ? data : { ...data, active, active_count: active.length, long_unobserved: longUnobserved };
+}
+
 function activeCount(data?: DiagnosticsProjection): number | undefined {
   return data?.available === true && Number.isInteger(data.active_count) && data.active_count >= 0
     ? data.active_count : undefined;
@@ -76,7 +93,8 @@ function coverageLabel(data?: DiagnosticsProjection): string {
     disabled ? tr(`${disabled} disabled`, `${disabled} 项停用`) : ""].filter(Boolean).join(" · ");
 }
 
-export function renderDiagnosticsOverview(data?: DiagnosticsProjection, compact = false): string {
+export function renderDiagnosticsOverview(projection?: DiagnosticsProjection, compact = false): string {
+  const data = applyPendingWindow(projection);
   const count = activeCount(data);
   const badge = count === undefined ? tr("Unavailable", "暂不可用")
     : tr(`${count} unresolved`, `${count} 项待确认异常`);
@@ -89,11 +107,20 @@ export function renderDiagnosticsOverview(data?: DiagnosticsProjection, compact 
   return `<section class="diagnostics-overview" aria-label="${tr("Diagnostic history", "诊断历史")}"><div class="diagnostics-overview__body"><div class="diagnostics-overview__heading"><strong>${tr("Attention & recovery", "异常与恢复")}</strong><span class="${countClass}">${badge}</span></div><p>${escapeHtml(detail)}${count !== undefined ? ` · ${escapeHtml(freshnessLabel(data))}` : ""}</p></div><button class="button button--subtle" type="button" data-diagnostics-open>${tr("View history", "查看历史")} →</button></section>`;
 }
 
-function renderCurrentAttention(data: DiagnosticsProjection | undefined, state: DiagnosticsAnalysisSnapshot): string {
-  if (data?.available !== true || !data.active?.length) return "";
-  const active = data.active.filter((item) => state.category === "all" || item.category === state.category);
-  if (!active.length) return "";
-  return `<details class="diagnostics-current" data-diagnostics-current${state.currentPanelOpen ? " open" : ""}><summary>${tr("Unresolved diagnostics", "待确认异常")}<small>${tr(`${active.length} listed`, `列出 ${active.length} 项`)}</small></summary>${active.map((item) => `<div class="diagnostics-current__row"><span>${escapeHtml(sourceLabel(item))}</span><strong>${escapeHtml(diagnosticText(item, "title"))}${item.observation_status !== "observed" ? `<small>${escapeHtml(observationLabel(item.observation_status))}</small>` : ""}</strong><time title="${escapeHtml(timestamp(item.observed_at))}">${escapeHtml(timestamp(item.observed_at, true))}</time></div>`).join("")}</details>`;
+function renderConditions(
+  items: ActiveDiagnostic[] | undefined, category: DiagnosticsCategoryFilter, title: string,
+  section: "current" | "long-unobserved", open: boolean,
+): string {
+  const visible = items?.filter((item) => category === "all" || item.category === category) ?? [];
+  if (!visible.length) return "";
+  const rows = visible.map((item) => `<div class="diagnostics-current__row">
+    <span>${escapeHtml(sourceLabel(item))}</span>
+    <strong>${escapeHtml(diagnosticText(item, "title"))}${item.observation_status !== "observed" ? `<small>${escapeHtml(observationLabel(item.observation_status))}</small>` : ""}</strong>
+    <time title="${escapeHtml(timestamp(item.observed_at))}">${escapeHtml(timestamp(item.observed_at, true))}</time>
+  </div>`).join("");
+  return `<details class="diagnostics-current" data-diagnostics-${section}${open ? " open" : ""}>
+    <summary>${escapeHtml(title)}<small>${tr(`${visible.length} listed`, `列出 ${visible.length} 项`)}</small></summary>${rows}
+  </details>`;
 }
 
 function transitionLabel(transition: string): string {
@@ -158,8 +185,12 @@ function renderFilters(state: DiagnosticsAnalysisSnapshot): string {
 
 export function renderDiagnosticsPage(current: DiagnosticsProjection | undefined, state: DiagnosticsAnalysisSnapshot): string {
   const data = state.data;
-  const latest = data ?? (state.category === "all" ? current : undefined);
+  const latest = applyPendingWindow(data ?? (state.category === "all" ? current : undefined));
   const count = activeCount(latest);
+  const conditions = latest?.available === true
+    ? renderConditions(latest.active, state.category, tr("Unresolved diagnostics", "待确认异常"), "current", state.currentPanelOpen)
+      + renderConditions(latest.long_unobserved, state.category, tr("Long observation gaps", "长期未观测"), "long-unobserved", state.longUnobservedPanelOpen)
+    : "";
   const events = data?.available === true && Array.isArray(data.events) ? data.events : [];
   const historyStart = latest?.history_started_at ? timestamp(latest.history_started_at) : tr("Not recorded yet", "尚未开始记录");
   const retention = Number.isInteger(latest?.retention_days) && (latest?.retention_days ?? 0) > 0
@@ -182,5 +213,5 @@ export function renderDiagnosticsPage(current: DiagnosticsProjection | undefined
     data.history_truncated ? tr("Earlier history has been trimmed by retention or row limits.", "较早历史已按保留期限或记录上限裁剪。") : "",
     data.sample_truncated ? tr("The latest sample exceeded the observation limit; coverage is partial.", "本次采样超出观测上限，覆盖范围不完整。") : "",
   ].filter(Boolean).join(" ") : "";
-  return `<section class="diagnostics-page"><header class="diagnostics-page__heading"><div><h1>${tr("Diagnostic history", "诊断历史")}</h1><p>${tr("Anomalies, observation gaps and recovery across infrastructure.", "集中查看基础设施的异常、观测中断与恢复。")}</p></div><div class="diagnostics-page__count${count !== undefined && count > 0 ? " diagnostics-page__count--attention" : ""}"><strong>${count === undefined ? "—" : count}</strong><span>${tr("unresolved diagnostics", "项待确认异常")}</span></div></header>${renderCurrentAttention(latest, state)}<section class="diagnostics-history" aria-label="${tr("Recorded changes", "已记录变化")}">${renderFilters(state)}${freshnessNotice}${notice}<div class="diagnostics-table"><div class="diagnostics-table__heading" aria-hidden="true"><span>${tr("Observed", "观测时间")}</span><span>${tr("Change", "变化")}</span><span>${tr("Source", "来源")}</span><span>${tr("Observation", "观测内容")}</span><span></span></div>${events.length ? events.map((event) => renderEvent(event, state.expandedEventIds.has(event.id))).join("") : `<p class="diagnostics-empty">${emptyText}</p>`}</div><div class="diagnostics-history__footer"><span>${escapeHtml(resultCount)}</span>${coverageLimits ? `<span>${escapeHtml(coverageLimits)}</span>` : ""}<span>${escapeHtml(coverageLabel(latest))}</span><span>${escapeHtml(retention)} · ${tr("Recording began", "开始记录")} ${escapeHtml(historyStart)}</span><span>${escapeHtml(freshnessLabel(latest))} · ${escapeHtml(timestamp(latest?.observed_at))}</span></div></section></section>`;
+  return `<section class="diagnostics-page"><header class="diagnostics-page__heading"><div><h1>${tr("Diagnostic history", "诊断历史")}</h1><p>${tr("Anomalies, observation gaps and recovery across infrastructure.", "集中查看基础设施的异常、观测中断与恢复。")}</p></div><div class="diagnostics-page__count${count !== undefined && count > 0 ? " diagnostics-page__count--attention" : ""}"><strong>${count === undefined ? "—" : count}</strong><span>${tr("unresolved diagnostics", "项待确认异常")}</span></div></header>${conditions}<section class="diagnostics-history" aria-label="${tr("Recorded changes", "已记录变化")}">${renderFilters(state)}${freshnessNotice}${notice}<div class="diagnostics-table"><div class="diagnostics-table__heading" aria-hidden="true"><span>${tr("Observed", "观测时间")}</span><span>${tr("Change", "变化")}</span><span>${tr("Source", "来源")}</span><span>${tr("Observation", "观测内容")}</span><span></span></div>${events.length ? events.map((event) => renderEvent(event, state.expandedEventIds.has(event.id))).join("") : `<p class="diagnostics-empty">${emptyText}</p>`}</div><div class="diagnostics-history__footer"><span>${escapeHtml(resultCount)}</span>${coverageLimits ? `<span>${escapeHtml(coverageLimits)}</span>` : ""}<span>${escapeHtml(coverageLabel(latest))}</span><span>${escapeHtml(retention)} · ${tr("Recording began", "开始记录")} ${escapeHtml(historyStart)}</span><span>${escapeHtml(freshnessLabel(latest))} · ${escapeHtml(timestamp(latest?.observed_at))}</span></div></section></section>`;
 }

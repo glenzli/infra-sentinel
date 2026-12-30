@@ -70,6 +70,7 @@ CODE_TEXT = {
         "Facility reported an issue", "设施报告了问题",
         "The existing facility snapshot contains an issue.", "现有设施快照包含问题。",
     ),
+    # Retain the Observer vocabulary for existing diagnostic journal entries.
     "dev_mesh.collection.failed": (
         "Observer collection failed", "Observer 采集失败",
         "The facility reported a collection failure.", "设施报告了采集失败。",
@@ -108,7 +109,6 @@ CODE_TEXT = {
         "官方状态来源无法读取，服务健康状态未知。",
     ),
 }
-DEV_MESH_CODES = frozenset(code for code in CODE_TEXT if code.startswith("dev_mesh."))
 KNOWN_SOURCE_LABELS = {
     "local-mihomo": "Mihomo", "local-system": "Local system",
     "codex": "Codex", "opencode": "OpenCode", "dsh": "DeepSeek Harness",
@@ -403,14 +403,17 @@ def _facilities(infra: dict[str, Any], checks: _Checks) -> None:
         discovery_status, observed_at=checked_at,
     )
     for facility in checks.rows(facilities.get("items")):
+        protocol = facility.get("protocol")
+        if protocol == "dev-mesh.observer.status":
+            # Checkpoints from an earlier Agent may include the retired service.
+            continue
         raw_id = _identity(facility.get("id"))
         if raw_id is None:
             continue
         source_id = safe_source_id("facility:" + raw_id)
         label = {
             "pcp.runtime.observer": "PCP", "infer-runtime.status": "Infer Runtime",
-            "dev-mesh.observer.status": "Dev Mesh Observer",
-        }.get(facility.get("protocol"), "Facility")
+        }.get(protocol, "Facility")
         state = facility.get("status")
         severity = "critical" if state in {"unavailable", "unreachable"} else "warning" if state == "degraded" else None
         status = "observed" if state in {"healthy", "degraded", "unavailable", "unreachable"} else "unknown"
@@ -442,21 +445,19 @@ def _facilities(infra: dict[str, Any], checks: _Checks) -> None:
             issue_status = "unknown"
         if isinstance(raw_issues, list) and len(raw_issues) > MAX_SOURCE_ITEMS:
             issue_status = "unknown"
-        issues: dict[str, str] = {}
+        issue_severity = None
+        issue_ranks = {None: -1, "info": 0, "warning": 1, "critical": 2}
         for issue in checks.rows(raw_issues):
-            code = issue.get("code")
-            code = code if isinstance(code, str) and code in DEV_MESH_CODES else "facility.reported_issue"
-            issue_severity = issue.get("severity")
-            if issue_severity not in SEVERITIES:
+            level = issue.get("severity")
+            if not isinstance(level, str) or level not in SEVERITIES:
                 issue_status = "unknown"
                 continue
-            if {"info": 0, "warning": 1, "critical": 2}[issue_severity] > {"info": 0, "warning": 1, "critical": 2}.get(issues.get(code, ""), -1):
-                issues[code] = issue_severity
-        for code in (*sorted(DEV_MESH_CODES), "facility.reported_issue"):
-            checks.add(
-                "facility", source_id, code, issues.get(code), issue_status, label=label,
-                observed_at=issue_observed_at,
-            )
+            if issue_ranks[level] > issue_ranks[issue_severity]:
+                issue_severity = level
+        checks.add(
+            "facility", source_id, "facility.reported_issue", issue_severity, issue_status,
+            label=label, observed_at=issue_observed_at,
+        )
 
 
 def _upstream(infra: dict[str, Any], checks: _Checks) -> None:

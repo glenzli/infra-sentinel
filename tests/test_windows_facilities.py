@@ -22,7 +22,7 @@ from infra_sentinel.resources.facilities.discovery import (
 )
 from infra_sentinel.resources.facilities.observer import FacilityMonitor
 from infra_sentinel.resources.facilities.protocols import (
-    DEFAULT_ADAPTERS, PCP_ADAPTER, DEV_MESH_OBSERVER_ADAPTER,
+    DEFAULT_ADAPTERS, PCP_ADAPTER,
     FacilityProtocolError, FacilityTransportError, _exchange_pipe,
 )
 from test_facility_protocols import snapshot
@@ -75,7 +75,7 @@ class WindowsBindingSelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "native Windows named pipes and ACLs")
 class WindowsFacilityTests(unittest.TestCase):
-    def test_all_three_provider_protocols_cross_real_byte_pipes(self):
+    def test_all_supported_provider_protocols_cross_real_byte_pipes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for adapter in DEFAULT_ADAPTERS:

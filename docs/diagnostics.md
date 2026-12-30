@@ -20,8 +20,10 @@ not replayed into the journal.
 
 Missing, disabled, stale, and unavailable sources cannot confirm recovery.
 Unresolved conditions retain an `observation_status` of `unknown`, `disabled`,
-or `unobserved` when appropriate. The unresolved count therefore does not mean
-that every condition is still a confirmed live failure.
+or `unobserved` when appropriate. An unresolved condition stays in the pending
+count for seven days from its last confirmed observation. It then appears
+under **Long observation gaps** until a usable observation changes its
+state. The journal records a recovery only when an observation confirms it.
 Pending confirmation after an Agent restart also cannot clear an existing
 condition. Source collection, facility discovery, and connection checks retain
 their actual attempt times; reading a cached snapshot does not make it fresh.
@@ -81,6 +83,20 @@ arguments or query were invalid. A successful query may contain stale data;
 always inspect `freshness`, `observed_at`, and `coverage`. Queries do not create
 missing state, contact providers, start collection, or repair data.
 
+## Close a condition for a retired facility
+
+After confirming a facility has retired, pass the unobserved condition's `id`
+and `started_at` from a diagnostic query to the local Agent binary.
+
+```sh
+infra-agent --config /path/to/config.toml --retire-facility-diagnostic ID STARTED_AT
+```
+
+This closes the selected occurrence in the pending list and preserves its
+history. The command returns `{"retired": false}` when the condition is absent,
+its start time has changed, or its coverage is no longer unobserved. A
+subsequent observation can raise a new condition for that facility.
+
 ## Desktop command and response
 
 The existing allowlisted local command transport accepts `diagnostics.query`.
@@ -107,7 +123,9 @@ The response uses schema `20261022.1` and includes:
 - `freshness`: `current`, `stale`, or `unknown`; the journal becomes stale after
   60 seconds without a new sample, while individual sources retain their own
   observation coverage;
-- `active` and `active_count`, the current unresolved conditions;
+- `active` and `active_count`, the unresolved conditions within the pending window;
+- `long_unobserved`, older unresolved conditions, and `unobserved_pending_seconds`,
+  the pending window in seconds;
 - `events`, ordered newest first, and `truncated` when more matching events
   exist than the requested limit;
 - `history_truncated` when the retention or storage cap has removed records,
@@ -115,22 +133,22 @@ The response uses schema `20261022.1` and includes:
 - `coverage`, describing the observation state of included sources;
 - `history_started_at` and `retention_days`.
 
-Category, source, and severity filters apply to conditions and events. Time and
-transition filters apply only to events: unresolved conditions always describe
-the latest known state, not a historical reconstruction. Coverage follows the
-category and source filters.
+Category, source, and severity filters apply to pending conditions,
+long-unobserved conditions, and events. Time and transition filters apply only
+to events. Coverage follows the category and source filters.
 
-The desktop groups repeated Dev Mesh collection staleness and unavailable
-upstream status checks by condition in the selected range. The group shows its
+The desktop groups repeated failures to read upstream status pages and retained
+Dev Mesh collection staleness events by condition in the selected range. The group shows its
 latest transition and includes `repeat` with the matching transition and
 occurrence counts, the first change, and the most recent confirmed recovery in
 range, when present. The time span covers the recorded changes and can include
 healthy periods. Critical transitions and official service incidents appear as
 individual entries. The default CLI query shows the individual retained changes.
 
-Dev Mesh details show the age of the last successful collection and whether a
-new collection is in progress when the provider reports staleness. A missing
-Mihomo controller appears as an unobserved local source. The network view marks
+Retained Dev Mesh Observer events remain searchable under the usual journal limits.
+The retired Observer is excluded from current conditions and coverage. Retirement
+does not record a recovery. A missing Mihomo controller appears as an unobserved
+local source. The network view marks
 unobserved traffic with a dash and shows recorded VPS/Xray measurements independently.
 
 ## Storage and privacy

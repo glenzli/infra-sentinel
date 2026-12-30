@@ -6,7 +6,7 @@ Projection 和设置协议。首阶段针对 Windows x64；Linux 桌面发布排
 
 从 [2.2.0-beta.1 预发布版](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1)
 下载 `Infra-Sentinel-2.2.0-beta.1-windows-x64-unsigned-setup.exe` 和对应 `.sha256`。
-这是已发布的 Windows 预览版。下述构建使用当前 2.5.0 源码，包含更新的 AI 用量功能和 Windows 登录自动启动。macOS 正式版见仓库 Releases。
+这是已发布的 Windows 预览版。下述构建使用当前 2.6.0 源码，包含更新的 AI 用量功能、诊断历史和 Windows 登录自动启动。macOS 正式版见仓库 Releases。
 
 ## 首阶段范围
 
@@ -23,7 +23,7 @@ Projection 和设置协议。首阶段针对 Windows x64；Linux 桌面发布排
 | 上游状态 | 读取公开官方状态页；连接失败保持未知 |
 | 远端 Linux / Xray | 通过 Windows OpenSSH 或设置中的 SSH 可执行文件及已有 Host 别名读取 |
 | 本机 Mihomo 流量 | 后续阶段补回环 Controller 和 Secret；当前停用且不产生采集故障或零值指标 |
-| Infra Protocol 本地设施 | 原生 Named Pipe；支持 PCP、Infer Runtime、Dev Mesh Observer 的既有协议，需服务端发布 Windows offer |
+| Infra Protocol 本地设施 | 原生 Named Pipe，支持 PCP 和 Infer Runtime 的状态协议，需服务端发布 Windows offer |
 | Windows 系统通知 | 后续阶段；当前可在应用和诊断历史中查看异常 |
 
 SSH 使用 `%USERPROFILE%\.ssh\config` 中现有的 Host 别名；先在终端验证同一
@@ -40,9 +40,9 @@ Infra Protocol 使用 Known Folder API 定位当前用户的共享 Runtime；也
 检查客户端 SID。连接、收发与必要的 EOF 共用请求时限，超时后取消并收尾原生 I/O。
 应用不会创建、修复或删除第三方注册文件。
 
-三个协议已通过真实 Windows 管道和跨进程打包 Agent 的合同夹具验收。本机目前没有
-实际设施注册，尚未完成三个产品各自的 Windows 实机联调；服务端若仅提供 Unix
-Socket 或运行在 WSL 中，不会因此自动获得 Windows Named Pipe 支持。
+PCP 和 Infer Runtime 的协议已通过真实 Windows 管道和跨进程打包 Agent 的合同夹具验收。
+当时验收机上的设施均由夹具模拟，两个产品的 Windows 实机联调仍待进行。服务端若仅提供
+Unix Socket 或运行在 WSL 中，需要另行发布 Windows Named Pipe offer。
 
 ## 从源码构建
 
@@ -63,7 +63,7 @@ python -m venv .venv
 构建产物：
 
 ```text
-ui\src-tauri\target\release\bundle\nsis\Infra Sentinel_2.5.0_x64-setup.exe
+ui\src-tauri\target\release\bundle\nsis\Infra Sentinel_2.6.0_x64-setup.exe
 ```
 
 安装包按当前用户安装，并内含 Agent、默认配置和 WebView2 引导程序；最终用户
@@ -138,7 +138,7 @@ Projection、设置往返和重启后计数不重复，以及父进程退出后�
 .\.venv\Scripts\python.exe scripts\verify_windows_integration.py --agent ui\src-tauri\target\release\infra-agent.exe --codex-home "$env:USERPROFILE\.codex"
 ```
 
-这项验收使用三个真实 Windows 管道模拟合同，检查打包 Agent 的发现、请求、投影和
+这项验收通过真实 Windows 管道模拟 PCP 和 Infer Runtime 协议，检查打包 Agent 的发现、请求、投影和
 重启。真实 Codex 核对按持久账本记录的文件末尾位置独立重放同一前缀，允许客户端
 继续追加日志；缺失或截断的前缀会使验收失败。再用生产界面的汇总函数核对今日、
 7 天、30 天和全部历史的来源总量、模型组成与历史覆盖。报告和聚合数据写入独立的

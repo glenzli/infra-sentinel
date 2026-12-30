@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.6.0 — Unreleased
+
+Published installers are listed in the [README](README.md).
+
+### Changed
+
+- Move unresolved conditions to **Long observation gaps** after seven days without a confirming observation. Keep the recorded history and require fresh evidence to confirm recovery.
+- Retire Dev Mesh Observer live monitoring. Keep its diagnostic history readable and retain Infer Runtime and legacy PCP discovery.
+- Add a local maintenance command to close one unobserved condition for a confirmed retired facility while preserving its history.
+- Refresh the bilingual overview screenshots with anonymous data.
+
+### Fixed
+
+- Read DeepSeek's public FlashDuty status by the shape of the status data, including records split across response chunks.
+- Discover the current user's Clash Verge service Unix socket while retaining the existing socket ownership checks and legacy paths.
+
 ## 2.5.0 — 2026-12-19
 
 macOS stable release for Apple Silicon on macOS 13+. The published Windows preview remains 2.2.0-beta.1.

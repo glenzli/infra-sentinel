@@ -18,11 +18,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from infra_sentinel.resources.facilities.observer import FacilityMonitor  # noqa: E402
 from infra_sentinel.resources.facilities.protocols import (  # noqa: E402
-    DEV_MESH_OBSERVER_ADAPTER,
-    DEV_MESH_OBSERVER_PROTOCOL_VERSION,
     FacilityObservation,
     FacilityProtocolError,
     FacilityTransportError,
+    INFER_RUNTIME_ADAPTER,
     PCP_ADAPTER,
 )
 
@@ -156,43 +155,38 @@ class FacilityMonitorTests(unittest.TestCase):
 
             self.assertEqual(monitor.snapshot()["status"], "degraded")
 
-    def test_monitor_discovers_and_projects_dev_mesh_observer(self) -> None:
+    def test_default_monitor_ignores_retired_observer_and_polls_supported_offers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = private_runtime(temporary)
-            write_registration(root, registration(
+            retired = write_registration(root, registration(
                 protocol="dev-mesh.observer.status",
-                protocol_version=DEV_MESH_OBSERVER_PROTOCOL_VERSION,
+                protocol_version="20260812.1",
                 kind="dev-mesh-observer",
                 endpoint_token="dm-gen-1",
             ))
-            monitor = FacilityMonitor(
-                logging.getLogger("facility-test"),
-                root,
-                [DEV_MESH_OBSERVER_ADAPTER],
-            )
-            observed = observation(
-                label="Dev Mesh Observer",
-                metric_id="dev_mesh.workspaces.available",
-            )
-
+            write_registration(root, registration())
+            write_registration(root, registration(
+                protocol=INFER_RUNTIME_ADAPTER.protocol,
+                kind="infer-runtime",
+                endpoint_token="infer-gen-1",
+            ))
+            monitor = FacilityMonitor(logging.getLogger("facility-test"), root)
             with patch.object(
-                type(DEV_MESH_OBSERVER_ADAPTER),
+                type(PCP_ADAPTER),
                 "observe",
-                return_value=observed,
-            ):
+                autospec=True,
+                side_effect=lambda adapter, *_: observation(label=adapter.label),
+            ) as observe:
                 monitor.refresh_once(NOW.timestamp())
             state = monitor.snapshot()
 
             self.assertEqual(state["status"], "healthy")
-            facility = state["items"][0]
-            self.assertEqual(facility["label"], "Dev Mesh Observer")
-            self.assertEqual(facility["protocol"], "dev-mesh.observer.status")
-            self.assertEqual(facility["protocol_version"], "20260812.1")
-            self.assertEqual(facility["console_url"], "http://127.0.0.1:4318/")
-            self.assertEqual(
-                facility["snapshot"]["headline_metrics"],
-                ["dev_mesh.workspaces.available"],
+            self.assertEqual((state["total"], state["healthy"], state["attention"]), (2, 2, 0))
+            self.assertCountEqual(
+                [call.args[0] for call in observe.call_args_list], [PCP_ADAPTER, INFER_RUNTIME_ADAPTER],
             )
+            self.assertCountEqual([item["id"] for item in state["items"]], ["pcp:local", "infer-runtime:local"])
+            self.assertTrue(retired.is_file())
 
     def test_sequence_must_advance_within_one_generation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

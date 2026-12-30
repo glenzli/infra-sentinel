@@ -58,9 +58,12 @@ class DemoProjectionTests(unittest.TestCase):
         caller_ids = {caller["id"] for source in codex_sources
                       for row in source["history"]["daily"] for caller in row["codex_callers"]}
         self.assertTrue({"Codex Desktop", "research-runner", "automation-runner", "__unattributed__"} <= caller_ids)
+
+    def test_facility_fixture_shows_only_infer_runtime(self) -> None:
         facilities = self.projection["infra"]["facilities"]
-        self.assertEqual(facilities["total"], 2)
-        self.assertTrue(all(item["id"] not in ("pcp:local", "memory:local") for item in facilities["items"]))
+        self.assertEqual(facilities["total"], 1)
+        self.assertEqual(facilities["healthy"], 1)
+        self.assertEqual([item["protocol"] for item in facilities["items"]], ["infer-runtime.status"])
 
     def test_codex_fixture_uses_current_price_reference(self) -> None:
         sources = self.projection["infra"]["ai_usage"]["sources"]

@@ -23,6 +23,11 @@ from infra_sentinel.resources.ai.contract import (
     pricing_day,
     usage_window,
 )
+from infra_sentinel.resources.facilities.protocols import (
+    INFER_RUNTIME_ADAPTER,
+    NORMALIZED_SNAPSHOT_SCHEMA,
+    NORMALIZED_SNAPSHOT_VERSION,
+)
 
 
 SCHEMA = "20260812.1"
@@ -85,28 +90,27 @@ def source(
     }
 
 
-def facility(
-    identifier: str,
-    kind: str,
-    label: str,
-    metrics: list[dict[str, object]],
-    observed_at: str,
-) -> dict[str, object]:
+def infer_runtime_facility(observed_at: str) -> dict[str, object]:
+    metrics = [
+        {"id": "infer.workload.active_attempts", "kind": "gauge", "value": 2, "unit": "count"},
+        {"id": "infer.workload.queued_jobs", "kind": "gauge", "value": 1, "unit": "count"},
+        {"id": "infer.resources.pressure", "kind": "state", "value": "normal"},
+    ]
     return {
-        "id": identifier,
-        "kind": kind,
+        "id": "infer-runtime:local",
+        "kind": "infer-runtime",
         "instance_id": "local",
         "generation": "anonymous-demo",
-        "label": label,
+        "label": INFER_RUNTIME_ADAPTER.label,
         "status": "healthy",
         "observed_at": observed_at,
         "console_url": "http://127.0.0.1:8765",
-        "protocol": f"{kind}.status",
-        "protocol_version": "20260816.1",
+        "protocol": INFER_RUNTIME_ADAPTER.protocol,
+        "protocol_version": INFER_RUNTIME_ADAPTER.protocol_version,
         "binding": "infra.local.unix-socket",
         "snapshot": {
-            "schema": f"{kind}.status.snapshot",
-            "schema_version": "20260816.1",
+            "schema": NORMALIZED_SNAPSHOT_SCHEMA,
+            "schema_version": NORMALIZED_SNAPSHOT_VERSION,
             "captured_at": observed_at,
             "sequence": 12,
             "status": {"state": "healthy", "reason_codes": []},
@@ -330,18 +334,7 @@ def projection(observed: datetime | None = None) -> dict[str, object]:
     ]
     today_tokens = sum(int(item["usage"]["today"]["tokens"]) for item in ai_sources)
     cumulative_tokens = sum(int(item["usage"]["cumulative"]["tokens"]) for item in ai_sources)
-    facilities = [
-        facility("infer-runtime:local", "infer-runtime", "Infer Runtime", [
-            {"id": "infer.workload.active_attempts", "kind": "gauge", "value": 2, "unit": "count"},
-            {"id": "infer.workload.queued_jobs", "kind": "gauge", "value": 1, "unit": "count"},
-            {"id": "infer.resources.pressure", "kind": "state", "value": "normal"},
-        ], observed_at),
-        facility("dev-mesh-observer:local", "dev-mesh-observer", "Dev Mesh Observer", [
-            {"id": "dev_mesh.workspaces.available", "kind": "gauge", "value": 9, "unit": "count"},
-            {"id": "dev_mesh.collection.pending_events", "kind": "gauge", "value": 0, "unit": "count"},
-            {"id": "dev_mesh.contentions.stalled", "kind": "gauge", "value": 0, "unit": "count"},
-        ], observed_at),
-    ]
+    facilities = [infer_runtime_facility(observed_at)]
     upstream = {
         "schema": "upstream.status@20260812.1",
         "status": "healthy",

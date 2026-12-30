@@ -952,6 +952,8 @@ def main() -> int:
     mode.add_argument("--watch", action="store_true", help="持续采样并发布本地 Projection")
     mode.add_argument("--maintain", action="store_true", help="离线整理历史指标与临时查询结果")
     mode.add_argument("--diagnostics", action="store_true", help="只读查询诊断历史并输出 JSON")
+    mode.add_argument("--retire-facility-diagnostic", nargs=2, metavar=("ID", "STARTED_AT"),
+                      help="将已确认退役设施的一项观测中断异常移出待确认列表，保留历史")
     mode.add_argument("--codex-telemetry", choices=("enable", "disable", "status"), help="配置本机 Codex 请求遥测")
     mode.add_argument("--record-cli-usage", type=Path, metavar="JSON_FILE", help="提交尚未由其他来源统计的 CLI 最小 Token 用量回执；- 表示标准输入")
     mode.add_argument("--cli-usage", nargs=argparse.REMAINDER, metavar="ARGS", help="提交或查询隔离运行的用量回执；--cli-usage --help 查看选项")
@@ -999,6 +1001,11 @@ def main() -> int:
             result = DiagnosticStore(state_directory_for_config(config_path) / "diagnostics.sqlite3").query(query)
             print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
             return 0 if result.get("available") else 1
+        if args.retire_facility_diagnostic is not None:
+            store = DiagnosticStore(state_directory_for_config(config_path) / "diagnostics.sqlite3")
+            retired = store.retire_facility_condition(*args.retire_facility_diagnostic)
+            print(json.dumps({"retired": retired}))
+            return 0 if retired else 1
         config = read_config(config_path)
         ensure_state_dir(config)
         if args.maintain:

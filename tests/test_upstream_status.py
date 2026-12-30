@@ -51,7 +51,7 @@ def summary(component_status: str = "operational", *, incident: bool = False) ->
     }
 
 
-def flashduty_page(*, active: bool = False) -> bytes:
+def flashduty_page(*, active: bool = False, record_id: str = "1e", split: bool = False) -> bytes:
     active_changes = []
     if active:
         active_changes.append({
@@ -77,8 +77,12 @@ def flashduty_page(*, active: bool = False) -> bytes:
         },
         "initialDataUpdatedAt": 1786420184265,
     }]
-    flight = "1e:" + json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-    return f'<html><script>self.__next_f.push([1,{json.dumps(flight, ensure_ascii=False)}])</script></html>'.encode()
+    calendar = ["$", "$L23", None, {"initialData": {"linked_changes": []}}]
+    flight = f"1:{json.dumps(calendar)}\n{record_id}:{json.dumps(record, ensure_ascii=False)}\n"
+    middle = len(flight) // 2
+    chunks = (flight[:middle], flight[middle:]) if split else (flight,)
+    scripts = "".join(f'<script>self.__next_f.push([1,{json.dumps(chunk, ensure_ascii=False)}])</script>' for chunk in chunks)
+    return f"<html>{scripts}</html>".encode()
 
 
 class UpstreamStatusTests(unittest.TestCase):
@@ -118,10 +122,17 @@ class UpstreamStatusTests(unittest.TestCase):
         self.assertTrue(all(component["status"] == "operational" for component in payload["components"]))
 
     def test_flashduty_active_change_updates_component_and_incident(self) -> None:
-        payload = decode_flashduty_summary(flashduty_page(active=True))
+        payload = decode_flashduty_summary(flashduty_page(active=True, record_id="3b", split=True))
         flash = next(component for component in payload["components"] if component["id"] == "flash")
         self.assertEqual(flash["status"], "degraded")
         self.assertEqual(payload["incidents"][0]["name"], "V4 Flash degraded")
+
+    def test_flashduty_page_requires_the_current_changes_list(self) -> None:
+        record = ["$", "$L23", None, {"initialData": {"page": {"components": [{"component_id": "pro", "name": "API"}]}}}]
+        flight = "3b:" + json.dumps(record)
+        html = f"<script>self.__next_f.push([1,{json.dumps(flight)}])</script>"
+        with self.assertRaisesRegex(ValueError, "no public status record"):
+            decode_flashduty_summary(html.encode())
 
     def test_transport_failure_is_unknown_not_an_outage(self) -> None:
         monitor = UpstreamStatusMonitor(

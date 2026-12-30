@@ -18,7 +18,6 @@ Current adapters are deliberately independent:
 | --- | --- | --- |
 | PCP Runtime (legacy status observer) | `pcp.runtime.observer@20260810.1` | Unix Socket / Windows Named Pipe |
 | Infer Runtime | `infer-runtime.status@20260810.1` | Unix Socket / Windows Named Pipe |
-| Dev Mesh Observer | `dev-mesh.observer.status@20260812.1` | Unix Socket / Windows Named Pipe |
 
 Unix hosts select `infra.local.unix-socket`; Windows selects
 `infra.local.windows-named-pipe`. Windows requires the exact local namespace
@@ -36,22 +35,11 @@ handles until completion. Application framing stays in the provider adapters.
 
 Each provider owns its request, response, framing, errors, limits, privacy contract, and optional
 Console link. Sentinel normalizes only bounded status, headline metrics, issues, observation time,
-and a loopback Console URL into its private UI projection. Provider extensions never cross that
-boundary.
+and a loopback Console URL into its private UI projection. The Infer Runtime adapter also
+normalizes a bounded daily usage extension.
 
-The Dev Mesh adapter accepts only its exact version and native local binding and retains only bounded aggregate
-metrics and issues plus a literal-loopback Console URL. Its privacy declaration must exclude
-coordination owner IDs, workspace paths, Git revisions, branch names, event payloads, raw errors,
-database paths, and claim scopes. Sentinel never reads the Observer database, collaboration graph,
-or workspace event stream directly.
-
-For `dev-mesh.observer.status@20260812.1`, Sentinel sends the exact snapshot request in a single LF
-frame, accepts at most 256 KiB within two seconds, and requires EOF after the single response frame.
-Only the contract's three headline aggregates, known aggregate metric and issue IDs, and the fixed
-issue subject `observer` enter the private projection. Unknown provider fields and extension members
-are ignored. Historical integrity totals remain metrics; Sentinel trusts the producer's current-cycle
-status instead of deriving a permanent failure from cumulative history. Ordinary Agents, claims,
-handoffs, conflicts, transactions, and branches are not facility failures.
+Sentinel treats the retired `dev-mesh.observer.status@20260812.1` offer as an unsupported
+protocol. Previously recorded events remain readable in [diagnostic history](diagnostics.md).
 
 There is no additional discovery handshake. The complete sequence is:
 
@@ -77,7 +65,7 @@ the dashboard.
 an override, Sentinel follows the platform paths in the canonical Infra Discovery specification.
 The old `INFRA_SENTINEL_REGISTRATION_DIR` and `infra-observer.*` wire are intentionally unsupported.
 
-Windows qualification uses real kernel byte pipes implementing the three provider
+Windows qualification uses real kernel byte pipes implementing the PCP and Infer Runtime
 contracts, including cross-process packaged-Agent checks. These fixtures prove the
 consumer path, not interoperability with an installed product. A provider must
 publish a compatible Windows offer; a Unix-only service or a service running solely

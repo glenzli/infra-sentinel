@@ -1,14 +1,14 @@
-"""Single-writer diagnostic journal and bounded, read-only history queries.
+"""Diagnostic journal and bounded, read-only history queries.
 
-Only ``observe_projection`` creates or writes a database. Queries open an
-existing file with SQLite's read-only mode, so a CLI inspection cannot create
-state or initialize any resource. Connections are short-lived and confined to
-one operation; command-service reads may run concurrently with sampling.
+Sampling owns history writes. Explicit facility retirement closes an existing
+pending condition. Queries open the journal in SQLite's read-only mode.
+Connections are short-lived and confined to one operation.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 from pathlib import Path
 import re
 import sqlite3
@@ -25,6 +25,7 @@ from infra_sentinel.core.diagnostics import (
 
 RETENTION_DAYS = 30
 RETENTION_SECONDS = RETENTION_DAYS * 86400
+UNOBSERVED_PENDING_SECONDS = 7 * 86400
 MAX_EVENTS = 10000
 MAX_ACTIVE = 512
 MAX_CHECKS = 1024
@@ -33,6 +34,8 @@ MAX_QUERY_LIMIT = 200
 TRANSITIONS = frozenset({"raised", "changed", "recovered"})
 QUERY_FIELDS = frozenset({"category", "source_id", "severity", "transition", "since_epoch", "until_epoch", "limit", "group_repeats"})
 _REPEATED_COVERAGE_EVENT = "severity != 'critical' AND code IN ('dev_mesh.collection.stale', 'upstream.status_unavailable')"
+# Keep journal history for the retired Observer outside current conditions and coverage.
+_CURRENT_DIAGNOSTIC = "source_label != 'Dev Mesh Observer' AND code NOT GLOB 'dev_mesh.*'"
 _OPAQUE_SOURCE_RE = re.compile(r"(?:source|vps|xray|facility|upstream):[0-9a-f]{24}\Z")
 _DIAGNOSTIC_ID_RE = re.compile(r"diagnostic:[0-9a-f]{32}\Z")
 
@@ -91,7 +94,8 @@ def _empty(now: float, error_code: str) -> dict[str, Any]:
         "schema": DIAGNOSTIC_SCHEMA, "available": False,
         "observed_at": None, "generated_at": iso_at(now),
         "history_started_at": None, "retention_days": RETENTION_DAYS,
-        "active_count": 0, "active": [], "events": [], "coverage": [],
+        "unobserved_pending_seconds": UNOBSERVED_PENDING_SECONDS,
+        "active_count": 0, "active": [], "long_unobserved": [], "events": [], "coverage": [],
         "freshness": "unknown", "truncated": False,
         "history_truncated": False, "sample_truncated": False,
         "error_code": error_code,
@@ -286,7 +290,9 @@ class DiagnosticStore:
                         connection.execute("INSERT OR REPLACE INTO diagnostic_metadata VALUES ('observed_epoch', ?)", (str(now),))
                         connection.execute("INSERT OR REPLACE INTO diagnostic_metadata VALUES ('sample_truncated', ?)", ("1" if observation.truncated else "0",))
                         connection.execute("UPDATE diagnostic_checks SET observation_status = 'unobserved'")
-                        active = {row["diagnostic_id"]: dict(row) for row in connection.execute("SELECT * FROM diagnostic_active")}
+                        active = {row["diagnostic_id"]: dict(row) for row in connection.execute(
+                            f"SELECT * FROM diagnostic_active WHERE {_CURRENT_DIAGNOSTIC}"
+                        )}
                         for check in observation.checks:
                             prior = active.get(check.id)
                             observation_status = check.observation_status
@@ -302,6 +308,7 @@ class DiagnosticStore:
                             connection.execute("""
                                 INSERT INTO diagnostic_checks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 ON CONFLICT(diagnostic_id) DO UPDATE SET
+                                    source_label = excluded.source_label,
                                     observation_status = excluded.observation_status,
                                     observed_epoch = COALESCE(excluded.observed_epoch, diagnostic_checks.observed_epoch),
                                     last_seen_epoch = excluded.last_seen_epoch,
@@ -329,8 +336,10 @@ class DiagnosticStore:
                             connection.execute("""
                                 INSERT INTO diagnostic_active VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                                 ON CONFLICT(diagnostic_id) DO UPDATE SET
+                                    source_label = excluded.source_label,
                                     severity = excluded.severity,
-                                    observed_epoch = excluded.observed_epoch
+                                    observed_epoch = excluded.observed_epoch,
+                                    started_epoch = excluded.started_epoch
                             """, tuple(row[key] for key in (
                                 "diagnostic_id", "category", "source_id", "source_label", "code",
                                 "severity", "observed_epoch", "started_epoch",
@@ -346,15 +355,43 @@ class DiagnosticStore:
             return _empty(now, "storage_unavailable")
         return self.snapshot(now_epoch=now)
 
+    def retire_facility_condition(self, diagnostic_id: str, started_at: str) -> bool:
+        """Close one unobserved facility occurrence after confirmed retirement."""
+        if not _DIAGNOSTIC_ID_RE.fullmatch(diagnostic_id):
+            raise ValueError("invalid diagnostic ID")
+        if not self.path.is_file():
+            return False
+        database_uri = self.path.resolve().as_uri() + "?mode=rw"
+        with (
+            self._write_lock,
+            closing(sqlite3.connect(database_uri, uri=True, timeout=0.25)) as connection,
+            connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            schema = connection.execute("SELECT value FROM diagnostic_metadata WHERE key = 'schema'").fetchone()
+            if schema != (DIAGNOSTIC_SCHEMA,):
+                raise sqlite3.DatabaseError("unsupported diagnostic schema")
+            occurrence = connection.execute("""
+                SELECT active.started_epoch
+                FROM diagnostic_active AS active
+                JOIN diagnostic_checks AS coverage USING (diagnostic_id)
+                WHERE active.diagnostic_id = ? AND active.category = 'facility'
+                  AND active.source_id GLOB 'facility:*' AND coverage.observation_status = 'unobserved'
+            """, (diagnostic_id,)).fetchone()
+            if occurrence is None or iso_at(occurrence[0]) != started_at:
+                return False
+            connection.execute("DELETE FROM diagnostic_active WHERE diagnostic_id = ?", (diagnostic_id,))
+            return True
+
     def snapshot(self, *, now_epoch: float | None = None, event_limit: int = DEFAULT_EVENT_LIMIT) -> dict[str, Any]:
         return self.query({"limit": event_limit}, now_epoch=now_epoch)
 
     def query(self, payload: dict[str, Any], *, now_epoch: float | None = None) -> dict[str, Any]:
         """Read a bounded snapshot without creating or changing any files.
 
-        Category, source, and severity filter active conditions and events;
-        active_count is the filtered unresolved count. Inclusive time bounds
-        and transition filter only events. Coverage follows category/source,
+        Category, source, and severity filter conditions and events. The pending
+        count excludes conditions without confirmation in the past seven days.
+        Inclusive time bounds and transition filter only events. Coverage follows category/source,
         retaining clear and unknown checks regardless of severity. Grouping
         repeated coverage changes applies after filters and before the limit.
         """
@@ -375,7 +412,7 @@ class DiagnosticStore:
                     if key in query:
                         clauses.append(f"{key} = ?")
                         parameters.append(query[key])
-                active_where = " AND ".join(clauses) or "1"
+                active_where = " AND ".join([_CURRENT_DIAGNOSTIC, *clauses])
                 active_rows = connection.execute(f"""
                     SELECT * FROM diagnostic_active WHERE {active_where}
                     ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
@@ -386,7 +423,7 @@ class DiagnosticStore:
                     if key in query:
                         coverage_clauses.append(f"{key} = ?")
                         coverage_parameters.append(query[key])
-                coverage_where = " AND ".join(coverage_clauses) or "1"
+                coverage_where = " AND ".join([_CURRENT_DIAGNOSTIC, *coverage_clauses])
                 coverage_rows = connection.execute(f"""
                     SELECT * FROM diagnostic_checks WHERE {coverage_where}
                     ORDER BY category, source_id, code, diagnostic_id LIMIT ?
@@ -444,7 +481,18 @@ class DiagnosticStore:
                     "observed_at": iso_at(observed) if observed is not None else None,
                     "freshness": freshness,
                 })
-            active = [{**_record(row), "observation_status": statuses.get(row["diagnostic_id"], "unobserved")} for row in active_rows]
+            active = []
+            long_unobserved = []
+            pending_cutoff = now - UNOBSERVED_PENDING_SECONDS
+            for row in active_rows:
+                record = _record(row)
+                status = statuses.get(row["diagnostic_id"], "unobserved")
+                if row["observed_epoch"] <= pending_cutoff:
+                    record["observation_status"] = "unknown" if status == "observed" else status
+                    long_unobserved.append(record)
+                else:
+                    record["observation_status"] = status
+                    active.append(record)
             event_rows = []
             for row in events[:query["limit"]]:
                 if row["transition"] not in TRANSITIONS:
@@ -472,8 +520,9 @@ class DiagnosticStore:
                 "observed_at": iso_at(observed_epoch) if observed_epoch is not None else None,
                 "generated_at": iso_at(now),
                 "history_started_at": iso_at(started_epoch) if started_epoch is not None else None,
-                "retention_days": RETENTION_DAYS, "active_count": len(active),
-                "active": active, "events": event_rows, "coverage": coverage,
+                "retention_days": RETENTION_DAYS, "unobserved_pending_seconds": UNOBSERVED_PENDING_SECONDS,
+                "active_count": len(active), "active": active, "long_unobserved": long_unobserved,
+                "events": event_rows, "coverage": coverage,
                 "freshness": _freshness(observed_epoch, now),
                 "truncated": len(events) > query["limit"],
                 "history_truncated": history_truncated,

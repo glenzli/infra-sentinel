@@ -18,6 +18,7 @@ MIHOMO_SAMPLE_SCHEMA = 1
 MIHOMO_TRACKER_SCHEMA = 1
 DEFAULT_POLL_SECONDS = 0.25
 DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+CLASH_VERGE_SERVICE_USERS_DIR = Path("/var/run/clash-verge-service/users")
 DEFAULT_SOCKET_CANDIDATES = (
     Path("/tmp/verge/verge-mihomo.sock"),
     Path("/tmp/clash-verge/verge-mihomo.sock"),
@@ -124,6 +125,10 @@ class MihomoControllerUnavailable(RuntimeError):
 
 def discover_mihomo_socket() -> Path:
     """Find a locally permission-bounded Mihomo controller without configuration."""
+    if hasattr(os, "geteuid"):
+        service_socket = CLASH_VERGE_SERVICE_USERS_DIR / str(os.geteuid()) / "verge-mihomo.sock"
+        if _is_trusted_mihomo_socket(service_socket):
+            return service_socket
     for candidate in DEFAULT_SOCKET_CANDIDATES:
         if _is_trusted_mihomo_socket(candidate):
             return candidate

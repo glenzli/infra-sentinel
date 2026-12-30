@@ -185,6 +185,9 @@ function renderProjection(projection: AgentProjection): void {
   root.querySelector<HTMLDetailsElement>("[data-diagnostics-current]")?.addEventListener("toggle", (event) => {
     diagnosticsAnalysis.setCurrentPanelOpen((event.currentTarget as HTMLDetailsElement).open);
   });
+  root.querySelector<HTMLDetailsElement>("[data-diagnostics-long-unobserved]")?.addEventListener("toggle", (event) => {
+    diagnosticsAnalysis.setLongUnobservedPanelOpen((event.currentTarget as HTMLDetailsElement).open);
+  });
   root.querySelectorAll<HTMLButtonElement>("[data-resource-id]").forEach((button) => button.addEventListener("click", () => {
     if (button.dataset.resourceId === "system" || button.dataset.resourceId === "network" || button.dataset.resourceId === "ai_usage" || button.dataset.resourceId === "upstream_status") { activeView = button.dataset.resourceId; renderProjection(projection); }
   }));

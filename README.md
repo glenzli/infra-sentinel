@@ -2,7 +2,7 @@
 
 **中文** · [English](#english)
 
-当前源码版本为 [2.5.0](docs/releases/v2.5.0.md)。安装包按平台分别发布。
+当前源码版本为 **2.6.0**。各平台的已发布安装包见下方链接。
 
 macOS 稳定版 [2.5.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) · Windows 预览版 [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [更新日志](CHANGELOG.md)
 
@@ -20,8 +20,8 @@ Windows 原生日常预览版提供 x64 安装包：支持桌面与托盘、AI �
 - **AI 用量**：Codex 桌面端与 CLI、OpenCode Desktop、DSH（DeepSeek Harness）、Antigravity、Antigravity IDE / CLI，以及已接入的 Infer Runtime。
 - **本机资源**：CPU、内存压力、Swap、磁盘吞吐、IOPS、容量、温度压力，以及尽力而为的 App 磁盘 I/O 归因。macOS 自动探测已安装的 `smartctl`，有可读 NVMe SMART 数据时补充 SSD 温度、寿命已用比例和累计读写量；每 10 分钟读取，不自动安装或提权。
 - **远端主机**：通过本机 `~/.ssh/config` Host 别名读取 Linux 网卡统计；可选接入 Xray 用户逻辑流量。
-- **上游状态**：OpenAI、Claude、DeepSeek、Kimi / Moonshot 和 Cursor 的公开官方状态页。
-- **本地设施**：通过 [Infra Protocol](https://github.com/glenzli/infra-protocol) 发现 Infer Runtime、Dev Mesh Observer 等兼容服务。
+- **上游状态**：OpenAI、Claude、DeepSeek、Kimi / Moonshot 和 Cursor 的公开官方状态页。DeepSeek 按 FlashDuty 的状态数据结构读取，兼容分段响应。
+- **本地设施**：通过 [Infra Protocol](https://github.com/glenzli/infra-protocol) 发现 Infer Runtime 和兼容旧版状态协议的 PCP Runtime。
 
 ## 使用方式
 
@@ -33,7 +33,7 @@ Windows 原生日常预览版提供 x64 安装包：支持桌面与托盘、AI �
 
 概览右上角的 Memory 快捷入口可直接打开本机 Memory Console（`http://127.0.0.1:4318/`）。
 
-Mihomo 默认自动发现。远端 VPS 在设置中填写已存在于 `~/.ssh/config` 的 Host 别名；App 只记录别名，不复制 SSH 密钥、密码或 `HostName`。
+Mihomo 自动发现 Clash Verge 当前用户的 Unix 控制套接字和旧版套接字路径。远端 VPS 在设置中填写已存在于 `~/.ssh/config` 的 Host 别名。App 只记录别名。
 
 ```sshconfig
 Host edge-a
@@ -93,11 +93,11 @@ PYTHONPATH=src python3 -m infra_sentinel.cli.codex_usage_audit \
 
 ## 诊断历史
 
-概览中的诊断入口汇总采集来源、网络、本机资源、本地设施和上游状态的异常。历史页按时间和类别查看首次发现、级别变化与确认恢复；重复采样和 App 重启不会重复创建同一异常。来源消失、停用或数据过期时，未解决的异常保留为待确认，不会显示成恢复。
+概览中的诊断入口汇总采集来源、网络、本机资源、本地设施和上游状态的异常。历史页按时间和类别查看首次发现、级别变化与确认恢复。距最后一次有效观测满 7 天后，异常会从「待确认异常」移到「长期未观测」。只有新的有效观测才能确认恢复。重复采样和 App 重启沿用同一条异常记录。
 
-诊断历史从启用后开始记录，最多保留 30 天并受条数上限约束。记录仅包含固定原因、级别、来源标识和观测时间，不保存原始错误、任务内容或请求参数，也不自动判定跨资源因果关系。
+诊断历史从启用后开始记录，最多保留 30 天和 10,000 条事件。记录仅包含固定原因、级别、来源标识和观测时间，不保存原始错误、任务内容或请求参数，也不自动判定跨资源因果关系。
 
-诊断页汇总所选时间范围内反复出现的 Dev Mesh 采集过期和上游状态页读不到的变化。容量紧张时，优先保留严重事件及其他诊断记录。
+诊断页汇总所选时间范围内反复出现的上游状态页读取失败。Dev Mesh Observer 的实时采集已退役，留存的历史事件仍可查询。容量紧张时，优先保留严重事件及其他诊断记录。
 
 其他 Agent 可通过只读 JSON 查询获得同一份记录：
 
@@ -155,7 +155,7 @@ cd src-tauri && cargo test --offline
 
 [中文](#infra-sentinel)
 
-The current source version is [2.5.0](docs/releases/v2.5.0.md). Installers are published separately for each platform.
+The current source version is **2.6.0**. The links below point to the published installers for each platform.
 
 macOS stable [2.5.0](https://github.com/glenzli/infra-sentinel/releases/tag/v2.5.0) · Windows preview [2.2.0-beta.1](https://github.com/glenzli/infra-sentinel/releases/tag/v2.2.0-beta.1) · [Changelog](CHANGELOG.md)
 
@@ -171,8 +171,8 @@ A native Windows daily-use preview is available as an x64 installer, covering th
 - **AI usage**: Codex desktop and CLI, OpenCode Desktop, DSH (DeepSeek Harness), Antigravity, Antigravity IDE / CLI, and connected Infer Runtime instances.
 - **Host resources**: CPU, memory pressure, swap, disk throughput, IOPS, capacity, thermal pressure, and best-effort per-app disk I/O attribution on macOS.
 - **Remote hosts**: Linux interface counters through an existing SSH Host alias, with optional Xray per-user logical traffic.
-- **Provider status**: public status pages for OpenAI, Claude, DeepSeek, Kimi / Moonshot, and Cursor.
-- **Local facilities**: Infer Runtime, Dev Mesh Observer, and other compatible services discovered through [Infra Protocol](https://github.com/glenzli/infra-protocol).
+- **Provider status**: public status pages for OpenAI, Claude, DeepSeek, Kimi / Moonshot, and Cursor. The DeepSeek parser identifies FlashDuty status records by structure and handles split responses.
+- **Local facilities**: Discover Infer Runtime and PCP Runtime's legacy status service through [Infra Protocol](https://github.com/glenzli/infra-protocol).
 
 ### Running the app
 
@@ -184,7 +184,7 @@ The app manages the local sampling process and remains in the menu bar after its
 
 The Memory shortcut in the overview opens the local Memory Console at `http://127.0.0.1:4318/`.
 
-Mihomo is discovered automatically. Remote hosts are configured by an existing `~/.ssh/config` Host alias; Infra Sentinel records the alias without copying SSH keys, passwords, or `HostName`. Xray user statistics are optional and require a separate `email` label for each client. StatsService should listen only on the remote loopback interface.
+The app discovers the current user's Clash Verge Unix control socket and legacy Mihomo socket paths automatically. Configure remote hosts with an existing `~/.ssh/config` Host alias. Infra Sentinel stores only the alias. Xray user statistics are optional and require a separate `email` label for each client. StatsService should listen only on the remote loopback interface.
 
 ### AI usage accounting
 
@@ -235,11 +235,11 @@ PYTHONPATH=src python3 -m infra_sentinel.cli.codex_usage_audit \
 
 ### Diagnostic history
 
-The overview links to a unified history of collection, network, host, facility, and upstream conditions. Filter first observations, severity changes, and confirmed recoveries by time and category. Repeated samples and restarts do not replay an unchanged condition. Missing, disabled, or stale observation leaves unresolved conditions unconfirmed rather than recovered.
+The overview links to a unified history of collection, network, host, facility, and upstream conditions. Filter first observations, severity changes, and confirmed recoveries by time and category. After seven days without a confirming observation, a condition moves from the pending list to **Long observation gaps**. A fresh observation is required to confirm recovery. Repeated samples and app restarts preserve the identity of an unresolved condition.
 
-History starts when collection is enabled and is bounded by a 30-day retention period and a row cap. Records contain fixed reasons, severity, source identity, and observation time; they exclude raw errors, task content, and request parameters. Concurrent events do not establish causality.
+History starts when collection is enabled and retains up to 30 days and 10,000 events. Records contain fixed reasons, severity, source identity, and observation time; they exclude raw errors, task content, and request parameters. Concurrent events do not establish causality.
 
-The desktop groups repeated Dev Mesh staleness and unavailable upstream status checks in the selected range. Retention prioritizes critical transitions and other diagnostic events under row pressure.
+The desktop groups repeated failures to read upstream status pages in the selected range. Dev Mesh Observer live monitoring has retired, and its retained events remain available in diagnostic history. Retention prioritizes critical transitions and other diagnostic events under row pressure.
 
 Local agents can query the same records as read-only JSON:
 

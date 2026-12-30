@@ -3,7 +3,7 @@
 All Sentinel state and other client profiles are isolated below .build. By
 default Codex is synthetic too. --codex-home explicitly opts into read-only
 real rollout metadata; only aggregate audit and Projection data are saved.
-The pipe fixtures implement the three wire contracts, not the actual products.
+The pipe fixtures implement the PCP and Infer Runtime wire contracts.
 """
 
 from __future__ import annotations
@@ -84,7 +84,8 @@ def run_once(executable, directory, environment, roots, *, generation):
     environment["INFRA_PROTOCOL_RUNTIME_DIR"] = str(runtime)
     frames = queue.Queue()
     with ExitStack() as stack:
-        for adapter, kind in zip(DEFAULT_ADAPTERS, ("pcp", "infer-runtime", "dev-mesh-observer")):
+        for adapter in DEFAULT_ADAPTERS:
+            kind = adapter.extension_key
             value = registered(runtime, adapter, "", generation=generation)
             value = replace(value, kind=kind, path=runtime / "registrations" / f"{kind}--local.json")
             response = snapshot(adapter, value)
@@ -117,10 +118,10 @@ def run_once(executable, directory, environment, roots, *, generation):
             while time.monotonic() < deadline:
                 candidate = frames.get(timeout=max(0.01, deadline - time.monotonic()))
                 facilities = candidate["infra"]["facilities"]
-                if facilities["healthy"] == 3:
+                if facilities["healthy"] == len(DEFAULT_ADAPTERS):
                     document = candidate
                     break
-            assert document, "packaged Agent did not observe all three pipe fixtures"
+            assert document, "packaged Agent did not observe all supported pipe fixtures"
             assert all(item["binding"] == "infra.local.windows-named-pipe" for item in document["infra"]["facilities"]["items"])
             assert "PRIVATE_NOT_PROJECTED" not in json.dumps(document), "provider extension leaked"
             audit, partial = check_codex(document, roots, state)

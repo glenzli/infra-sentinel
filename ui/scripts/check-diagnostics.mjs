@@ -144,6 +144,17 @@ assert(html.includes("data-diagnostics-category"));
 html = renderDiagnosticsOverview();
 assert(html.includes("Unavailable"));
 assert(!html.includes("0 unresolved"), "missing diagnostics must not become a zero count");
+const oldCondition = event(31, "facility", {
+  title: "Old facility warning", observed_at: iso(-8 * 86_400_000), observation_status: "observed",
+});
+const oldCheckpoint = projection([], { active: [event(32), oldCondition], active_count: 2 });
+html = renderDiagnosticsOverview(oldCheckpoint);
+assert(html.includes("1 unresolved"), "legacy checkpoints must apply the pending window");
+html = renderDiagnosticsPage(undefined, { ...state, data: oldCheckpoint, longUnobservedPanelOpen: true });
+const [pendingMarkup, longUnobservedMarkup] = html.split("data-diagnostics-long-unobserved open");
+assert(pendingMarkup.includes("1 listed") && !pendingMarkup.includes("Old facility warning"));
+assert(longUnobservedMarkup?.includes("Long observation gaps") && longUnobservedMarkup.includes("Old facility warning"));
+assert(!html.includes("diagnostics-transition--recovered"), "ageing out must never receive recovery styling");
 html = renderDiagnosticsPage(undefined, { ...state, data: undefined, ready: false });
 assert(html.includes("Freshness unknown"));
 assert(html.includes("No history results available"));

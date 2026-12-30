@@ -14,6 +14,7 @@ export interface DiagnosticsAnalysisSnapshot {
   error: boolean;
   expandedEventIds: ReadonlySet<string>;
   currentPanelOpen: boolean;
+  longUnobservedPanelOpen: boolean;
 }
 
 type QueryPayload = { since_epoch?: number; until_epoch: number; category?: DiagnosticCategory; limit: number; group_repeats: boolean };
@@ -34,7 +35,7 @@ async function queryDiagnostics(payload: QueryPayload): Promise<DiagnosticsProje
 
 function revisionOf(projection?: DiagnosticsProjection): string {
   return [projection?.schema, projection?.available, projection?.events?.[0]?.id,
-    projection?.active_count, projection?.freshness, projection?.history_started_at].join(":");
+    projection?.active_count, projection?.long_unobserved?.length, projection?.freshness, projection?.history_started_at].join(":");
 }
 
 function queryPayload(range: DiagnosticsTimeRange, category: DiagnosticsCategoryFilter, now: number): QueryPayload {
@@ -68,6 +69,7 @@ export class DiagnosticsAnalysisController {
   private readonly errors = new Set<string>();
   private readonly expandedEventIds = new Set<string>();
   private currentPanelOpen = false;
+  private longUnobservedPanelOpen = false;
 
   constructor(private readonly query: DiagnosticQuery = queryDiagnostics) {}
 
@@ -92,6 +94,10 @@ export class DiagnosticsAnalysisController {
     this.currentPanelOpen = open;
   }
 
+  setLongUnobservedPanelOpen(open: boolean): void {
+    this.longUnobservedPanelOpen = open;
+  }
+
   invalidate(): void {
     const cached = this.cache.get(this.key());
     if (cached) this.cache.set(this.key(), { ...cached, fetchedAt: 0 });
@@ -112,6 +118,7 @@ export class DiagnosticsAnalysisController {
       error: this.errors.has(key),
       expandedEventIds: this.expandedEventIds,
       currentPanelOpen: this.currentPanelOpen,
+      longUnobservedPanelOpen: this.longUnobservedPanelOpen,
     };
   }
 
@@ -142,6 +149,7 @@ export class DiagnosticsAnalysisController {
           ...projection,
           active,
           active_count: active.length,
+          long_unobserved: projection.long_unobserved?.filter((item) => !payload.category || item.category === payload.category),
           events: filterStaticEvents(projection.events, payload),
           coverage: projection.coverage.filter((item) => !payload.category || item.category === payload.category),
         };

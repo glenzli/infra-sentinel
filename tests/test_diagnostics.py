@@ -46,11 +46,11 @@ class DiagnosticNormalizationTests(unittest.TestCase):
             "reasons": ["disk_space_low"],
         }
         infra["facilities"] = {"status": "degraded", "items": [{
-            "id": "observer-instance", "protocol": "dev-mesh.observer.status",
+            "id": "private-infer-instance", "protocol": "infer-runtime.status",
             "status": "degraded", "observed_at": iso_at(1000),
             "snapshot": {"captured_at": iso_at(1000), "issues": [
-                {"code": "dev_mesh.collection.failed", "severity": "warning"},
-                {"code": "dev_mesh.contention.stalled", "severity": "critical"},
+                {"code": "private-provider-warning", "severity": "warning"},
+                {"code": "private-provider-critical", "severity": "critical"},
             ]},
         }]}
         infra["upstream_status"] = {"items": [{
@@ -64,11 +64,12 @@ class DiagnosticNormalizationTests(unittest.TestCase):
         self.assertEqual(active["network.traffic_high"].severity, "warning")
         self.assertEqual(active["network.daily_usage_high"].severity, "critical")
         self.assertEqual(active["system.disk_space"].severity, "warning")
-        self.assertEqual(active["dev_mesh.contention.stalled"].severity, "critical")
+        self.assertEqual(active["facility.reported_issue"].severity, "critical")
+        self.assertEqual(active["facility.reported_issue"].source_label, "Infer Runtime")
         self.assertEqual(active["upstream.service_incident"].source_label, "OpenAI")
         self.assertTrue(all(len(CODE_TEXT[check.code]) == 4 for check in observation.checks))
         serialized = json.dumps(asdict(observation))
-        for private in ("personal-host", "private exception", "private incident text", "secret.invalid", "observer-instance"):
+        for private in ("personal-host", "private exception", "private incident text", "secret.invalid", "private-infer-instance", "private-provider"):
             self.assertNotIn(private, serialized)
 
     def test_only_confirmed_levels_create_conditions(self) -> None:

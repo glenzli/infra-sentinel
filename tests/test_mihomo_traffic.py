@@ -22,6 +22,7 @@ from infra_sentinel.resources.network.mihomo import (  # noqa: E402
     classify_host,
     classify_route,
     combine_samples,
+    discover_mihomo_socket,
     load_tracker,
     save_tracker,
 )
@@ -116,6 +117,17 @@ class FakeUnixSocket:
 
 @unittest.skipUnless(os.name == "posix", "Unix controller ownership and socket transport")
 class MihomoApiClientTests(unittest.TestCase):
+    def test_discovers_current_users_clash_verge_service_socket_first(self) -> None:
+        service_root = Path("/var/run/clash-verge-service/users")
+        current_socket = service_root / "501" / "verge-mihomo.sock"
+        metadata = SimpleNamespace(st_mode=stat.S_IFSOCK | stat.S_IWUSR, st_uid=501, st_gid=20)
+        with (
+            patch.object(Path, "lstat", autospec=True, return_value=metadata) as lstat,
+            patch("infra_sentinel.resources.network.mihomo.os.geteuid", return_value=501),
+        ):
+            self.assertEqual(discover_mihomo_socket(), current_socket)
+        lstat.assert_called_once_with(current_socket)
+
     def test_rejects_socket_owned_by_another_user(self) -> None:
         socket_stat = SimpleNamespace(
             st_mode=stat.S_IFSOCK | stat.S_IWUSR,

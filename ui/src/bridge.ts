@@ -116,8 +116,10 @@ export interface DiagnosticsProjection {
   observed_at: string | null;
   history_started_at: string | null;
   retention_days: number;
+  unobserved_pending_seconds?: number;
   active_count: number;
   active: ActiveDiagnostic[];
+  long_unobserved?: ActiveDiagnostic[];
   events: DiagnosticEvent[];
   truncated: boolean;
   coverage: DiagnosticCoverage[];

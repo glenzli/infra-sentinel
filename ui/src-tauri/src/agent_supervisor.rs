@@ -175,8 +175,10 @@ fn launch_once(
 
 pub fn start(app: AppHandle, cache: ProjectionCache) -> Result<(), String> {
     if let Some(path) = static_projection_path() {
+        let document = fs::read_to_string(path)
+            .map_err(|error| format!("cannot read static demo Projection: {error}"))?;
         cache
-            .load_checkpoint(&path)
+            .replace_document(&document)
             .map_err(|error| format!("cannot load static demo Projection: {error}"))?;
         if should_show_static_dashboard(std::env::var_os(STATIC_DASHBOARD_ENV)) {
             if let Some(window) = app.get_webview_window("main") {

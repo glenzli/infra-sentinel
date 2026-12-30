@@ -14,8 +14,8 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from infra_sentinel.core.diagnostics import iso_at  # noqa: E402
-from infra_sentinel.metrics.diagnostics import DiagnosticStore, RETENTION_SECONDS  # noqa: E402
+from infra_sentinel.core.diagnostics import DiagnosticCheck, DiagnosticObservation, iso_at, safe_source_id  # noqa: E402
+from infra_sentinel.metrics.diagnostics import DiagnosticStore, RETENTION_SECONDS, UNOBSERVED_PENDING_SECONDS  # noqa: E402
 
 
 def projection(epoch: float, level: str = "none", status: str = "ok") -> dict:
@@ -29,14 +29,12 @@ def projection(epoch: float, level: str = "none", status: str = "ok") -> dict:
     }
 
 
-def observer_projection(epoch: float, *, stale: bool) -> dict:
+def upstream_projection(epoch: float, *, readable: bool) -> dict:
     value = projection(epoch)
-    value["infra"]["facilities"]["items"] = [{
-        "id": "observer", "status": "healthy", "observed_at": iso_at(epoch),
-        "protocol": "dev-mesh.observer.status", "snapshot": {"issues": [
-            {"code": "dev_mesh.collection.stale", "severity": "warning"},
-        ] if stale else []},
-    }]
+    value["infra"]["upstream_status"] = {"items": [{
+        "id": "openai", "status": "healthy" if readable else "unknown",
+        "available": readable, "observed_at": iso_at(epoch),
+    }]}
     return value
 
 
@@ -49,6 +47,7 @@ class DiagnosticStoreTests(unittest.TestCase):
                 self.assertFalse(snapshot["available"])
                 self.assertEqual(snapshot["error_code"], "history_unavailable")
                 self.assertEqual(snapshot["freshness"], "unknown")
+            self.assertFalse(store.retire_facility_condition("diagnostic:" + "a" * 32, iso_at(100)))
             self.assertFalse(path.parent.exists())
 
     def test_transitions_restart_idempotency_and_repeat_occurrence(self) -> None:
@@ -125,9 +124,9 @@ class DiagnosticStoreTests(unittest.TestCase):
                 "disk": {"smart": {"state": "warning", "observed_at": iso_at(100), "interval_seconds": 600}},
             }
             facility = {
-                "id": "observer", "status": "degraded", "observed_at": iso_at(100),
-                "protocol": "dev-mesh.observer.status", "snapshot": {"issues": [
-                    {"code": "dev_mesh.collection.failed", "severity": "warning"},
+                "id": "pcp:local", "status": "degraded", "observed_at": iso_at(100),
+                "protocol": "pcp.runtime.observer", "snapshot": {"issues": [
+                    {"code": "pcp.backend_unavailable", "severity": "warning"},
                 ]},
             }
             value["infra"]["system"] = system
@@ -149,6 +148,73 @@ class DiagnosticStoreTests(unittest.TestCase):
             recovered = store.observe_projection(value)
             self.assertEqual(recovered["active_count"], 0)
             self.assertEqual(sum(row["transition"] == "recovered" for row in recovered["events"]), 3)
+
+    def test_retiring_one_unobserved_facility_condition_preserves_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DiagnosticStore(Path(temporary) / "diagnostics.sqlite3")
+            facility = {"id": "pcp:local", "protocol": "pcp.runtime.observer", "status": "unreachable",
+                        "checked_at": iso_at(100)}
+            value = projection(100, "warning")
+            value["infra"]["facilities"]["items"] = [facility]
+            observed = store.observe_projection(value)
+            pcp = next(row for row in observed["active"] if row["source_label"] == "PCP")
+            self.assertFalse(store.retire_facility_condition(pcp["id"], pcp["started_at"]))
+
+            missing = store.observe_projection(projection(101, "warning"))
+            self.assertEqual(next(row["observation_status"] for row in missing["active"] if row["id"] == pcp["id"]),
+                             "unobserved")
+            self.assertFalse(store.retire_facility_condition(pcp["id"], iso_at(99)))
+            self.assertTrue(store.retire_facility_condition(pcp["id"], pcp["started_at"]))
+            self.assertFalse(store.retire_facility_condition(pcp["id"], pcp["started_at"]))
+            closed = store.snapshot(now_epoch=101)
+            self.assertEqual(closed["active"], [row for row in missing["active"] if row["id"] != pcp["id"]])
+            self.assertEqual(closed["events"], missing["events"])
+            self.assertEqual(closed["coverage"], missing["coverage"])
+
+            value["epoch"] = 102
+            facility["checked_at"] = iso_at(102)
+            later = store.observe_projection(value)
+            self.assertEqual(later["events"][0]["transition"], "raised")
+            self.assertEqual(later["events"][0]["started_at"], iso_at(102))
+            store.observe_projection(projection(103, "warning"))
+            self.assertFalse(store.retire_facility_condition(pcp["id"], pcp["started_at"]))
+
+    def test_retired_observer_conditions_are_only_readable_as_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DiagnosticStore(Path(temporary) / "diagnostics.sqlite3")
+            legacy_source = safe_source_id("facility:dev-mesh-observer:local")
+            legacy_sample = DiagnosticObservation(100, (
+                DiagnosticCheck("diagnostic:" + "a" * 32, "facility", legacy_source, "Dev Mesh Observer",
+                                "facility.health", "critical", "observed", 100),
+                DiagnosticCheck("diagnostic:" + "b" * 32, "facility", legacy_source, "Dev Mesh Observer",
+                                "dev_mesh.collection.stale", "warning", "observed", 100),
+                DiagnosticCheck("diagnostic:" + "c" * 32, "facility", safe_source_id("facility:infer-runtime:local"),
+                                "Infer Runtime", "dev_mesh.collection.failed", None, "observed", 100),
+            ))
+            with patch("infra_sentinel.metrics.diagnostics.normalize_diagnostics", return_value=legacy_sample):
+                store.observe_projection(projection(100))
+            query = {"source_id": legacy_source, "group_repeats": True}
+            historical = store.query(query, now_epoch=100)
+            self.assertTrue(historical["available"])
+            self.assertEqual(historical["active_count"], 0)
+            self.assertEqual(historical["coverage"], [])
+            self.assertCountEqual([row["code"] for row in historical["events"]],
+                                  ["facility.health", "dev_mesh.collection.stale"])
+            self.assertEqual(historical["events"][0]["title_zh"], "Observer 采集已过期")
+
+            value = projection(101)
+            value["infra"]["facilities"] = {"checked_at": iso_at(101), "items": [
+                {"id": "dev-mesh-observer:local", "protocol": "dev-mesh.observer.status",
+                 "status": "unreachable", "checked_at": iso_at(101)},
+                {"id": "infer-runtime:local", "protocol": "infer-runtime.status",
+                 "status": "unreachable", "checked_at": iso_at(101)},
+            ]}
+            snapshot = store.observe_projection(value)
+            self.assertEqual([row["source_label"] for row in snapshot["active"]], ["Infer Runtime"])
+            self.assertFalse(any(row["code"].startswith("dev_mesh.") for row in snapshot["coverage"]))
+            after = store.query(query, now_epoch=101)
+            self.assertEqual(after["events"], historical["events"])
+            self.assertEqual(after["coverage"], [])
 
     def test_stale_reads_and_old_projection_replay_do_not_refresh_or_recover(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -337,6 +403,29 @@ class DiagnosticStoreTests(unittest.TestCase):
             with closing(sqlite3.connect(path)) as connection, connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM diagnostic_events").fetchone()[0], counts_before)
 
+    def test_long_unobserved_conditions_keep_history_and_return_with_new_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DiagnosticStore(Path(temporary) / "diagnostics.sqlite3")
+            first = store.observe_projection(projection(100, "warning"))
+            condition = first["active"][0]
+            cutoff = 100 + UNOBSERVED_PENDING_SECONDS
+            missing = store.observe_projection({"epoch": cutoff - 1, "infra": {}})
+            self.assertEqual(missing["active_count"], 1)
+            self.assertEqual(missing["long_unobserved"], [])
+            later = store.snapshot(now_epoch=cutoff)
+            self.assertEqual(later["active_count"], 0)
+            self.assertEqual(later["long_unobserved"], [{**condition, "observation_status": "unobserved"}])
+            self.assertEqual(later["events"], first["events"])
+
+            observed_again = store.observe_projection(projection(cutoff + 1, "warning"))
+            self.assertEqual(observed_again["active_count"], 1)
+            self.assertEqual(observed_again["active"][0]["started_at"], condition["started_at"])
+            self.assertEqual(observed_again["long_unobserved"], [])
+            self.assertEqual(observed_again["events"], first["events"])
+            recovered = store.observe_projection(projection(cutoff + 2))
+            self.assertEqual(recovered["active_count"], 0)
+            self.assertEqual(recovered["events"][0]["transition"], "recovered")
+
     def test_retention_bounds_events_and_preserves_unresolved_old_conditions(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "diagnostics.sqlite3"
@@ -344,8 +433,8 @@ class DiagnosticStoreTests(unittest.TestCase):
             store.observe_projection(projection(100, "warning"))
             later = store.observe_projection({"epoch": 101 + RETENTION_SECONDS, "infra": {}})
             self.assertEqual(later["events"], [])
-            self.assertEqual(later["active_count"], 1)
-            self.assertEqual(later["active"][0]["observation_status"], "unobserved")
+            self.assertEqual(later["active_count"], 0)
+            self.assertEqual(later["long_unobserved"][0]["observation_status"], "unobserved")
             self.assertTrue(later["history_truncated"])
             self.assertFalse(later["truncated"])
             with patch("infra_sentinel.metrics.diagnostics.MAX_EVENTS", 3), patch("infra_sentinel.metrics.diagnostics.MAX_ACTIVE", 2), patch("infra_sentinel.metrics.diagnostics.MAX_CHECKS", 10):
@@ -366,8 +455,8 @@ class DiagnosticStoreTests(unittest.TestCase):
             store = DiagnosticStore(path)
             store.observe_projection(projection(100, "critical"))
             for epoch in range(101, 107):
-                store.observe_projection(observer_projection(epoch, stale=epoch % 2 == 1))
-            plain = store.query({"category": "facility"}, now_epoch=106)
+                store.observe_projection(upstream_projection(epoch, readable=epoch % 2 == 0))
+            plain = store.query({"category": "upstream"}, now_epoch=106)
             self.assertEqual(len(plain["events"]), 6)
             grouped = store.query({"group_repeats": True, "since_epoch": 103, "limit": 1}, now_epoch=106)
             event = grouped["events"][0]
@@ -378,7 +467,7 @@ class DiagnosticStoreTests(unittest.TestCase):
                 "transition_count": 4, "occurrence_count": 2,
                 "first_observed_at": iso_at(103), "last_recovered_at": iso_at(106),
             })
-            recovered = store.query({"group_repeats": True, "category": "facility", "transition": "recovered"}, now_epoch=106)
+            recovered = store.query({"group_repeats": True, "category": "upstream", "transition": "recovered"}, now_epoch=106)
             self.assertEqual(recovered["events"][0]["repeat"]["transition_count"], 3)
             self.assertEqual(recovered["events"][0]["repeat"]["occurrence_count"], 0)
             with self.assertRaises(ValueError):
@@ -390,7 +479,7 @@ class DiagnosticStoreTests(unittest.TestCase):
             store.observe_projection(projection(100, "critical"))
             with patch("infra_sentinel.metrics.diagnostics.MAX_EVENTS", 4):
                 for epoch in range(101, 111):
-                    store.observe_projection(observer_projection(epoch, stale=epoch % 2 == 1))
+                    store.observe_projection(upstream_projection(epoch, readable=epoch % 2 == 0))
             snapshot = store.query({"group_repeats": True}, now_epoch=110)
             self.assertTrue(snapshot["history_truncated"])
             network = [event for event in snapshot["events"] if event["category"] == "network"]

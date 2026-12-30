@@ -64,41 +64,15 @@ function metricLabel(id: string): string {
     "resource.pressure": tr("Pressure", "资源压力"),
     "resource.free_memory_percent": tr("Free memory", "可用内存"),
     "budget.remaining_ratio": tr("Budget remaining", "预算剩余"),
-    "dev_mesh.workspaces.registered": tr("Registered workspaces", "已登记工作区"),
-    "dev_mesh.workspaces.available": tr("Available workspaces", "可用工作区"),
-    "dev_mesh.workspaces.unavailable": tr("Unavailable workspaces", "不可用工作区"),
-    "dev_mesh.collection.pending_events": tr("Pending events", "待采集事件"),
-    "dev_mesh.collection.last_success_age": tr("Last successful collection", "距上次采集成功"),
-    "dev_mesh.collection.running": tr("Collection running", "采集正在运行"),
-    "dev_mesh.integrity.issues": tr("Integrity issues", "完整性问题"),
-    "dev_mesh.events.mirrored": tr("Mirrored events", "已镜像事件"),
-    "dev_mesh.contentions.active": tr("Active contentions", "活跃竞争"),
-    "dev_mesh.contentions.stalled": tr("Stalled contentions", "阻塞竞争"),
   };
   return labels[id] ?? id.split(".").slice(-2).join(" · ");
-}
-
-function issueLabel(code: string): string {
-  const labels: Record<string, string> = {
-    "dev_mesh.collection.failed": tr("Collection failed", "采集失败"),
-    "dev_mesh.collection.stale": tr("Collection is stale", "采集已过期"),
-    "dev_mesh.workspace.unavailable": tr("Workspace unavailable", "工作区不可用"),
-    "dev_mesh.workspace.none_registered": tr("No workspace registered", "尚未登记工作区"),
-    "dev_mesh.integrity.issue": tr("Integrity issue detected", "发现完整性问题"),
-    "dev_mesh.contention.stalled": tr("Contention is stalled", "协作竞争已阻塞"),
-    "dev_mesh.collection.backlog": tr("Collection backlog", "采集事件积压"),
-  };
-  return labels[code] ?? code;
 }
 
 function reasonLabel(code: string): string {
   const labels: Record<string, string> = {
     collection_failed: tr("Collection failed", "采集失败"),
     collection_stale: tr("Collection is stale", "采集已过期"),
-    workspace_unavailable: tr("Workspace unavailable", "工作区不可用"),
-    no_workspaces_registered: tr("No workspace registered", "尚未登记工作区"),
     integrity_issue: tr("Integrity issue detected", "发现完整性问题"),
-    contention_stalled: tr("Contention is stalled", "协作竞争已阻塞"),
   };
   return labels[code] ?? code.replace(/[._-]+/g, " ");
 }
@@ -112,15 +86,7 @@ function severityLabel(severity: string): string {
   return labels[severity] ?? severity;
 }
 
-function facilityKindLabel(kind: string): string {
-  if (kind === "dev-mesh-observer") return tr("Shared-workspace coordination", "共享工作区协作");
-  return kind;
-}
-
 function metricValue(metric: FacilityMetric): string {
-  if (metric.id === "dev_mesh.collection.running" && typeof metric.value === "boolean") {
-    return metric.value ? tr("Yes", "是") : tr("No", "否");
-  }
   const numeric = typeof metric.value === "number" ? metric.value : Number(metric.value);
   if (metric.unit === "bytes" && Number.isFinite(numeric)) return formatBytes(numeric);
   if (metric.unit === "seconds" && Number.isFinite(numeric)) return formatDuration(numeric);
@@ -148,9 +114,6 @@ function consoleControl(facility: FacilityProjection, compact = false): string {
 
 function facilityDiagnostics(facility: FacilityProjection): AttentionDiagnostic[] {
   const diagnostics: AttentionDiagnostic[] = [];
-  const metrics = facility.snapshot?.metrics ?? [];
-  const collecting = metrics.find((metric) => metric.id === "dev_mesh.collection.running")?.value;
-  const successAge = metrics.find((metric) => metric.id === "dev_mesh.collection.last_success_age")?.value;
   if (facility.error_kind) {
     diagnostics.push({
       id: "observation-error",
@@ -166,23 +129,16 @@ function facilityDiagnostics(facility: FacilityProjection): AttentionDiagnostic[
   }
   for (const issue of facility.snapshot?.issues ?? []) {
     if (issue.severity === "info" && facility.status === "healthy") continue;
-    const staleCollection = issue.code === "dev_mesh.collection.stale";
-    const age = typeof successAge === "number" && Number.isFinite(successAge) ? Math.round(successAge) : undefined;
-    let current = tr(`Reported ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`, `报告级别 ${severityLabel(issue.severity)} · ${new Date(issue.observed_at).toLocaleString()}`);
-    if (staleCollection && age !== undefined) {
-      current = tr(`Last successful collection ${age} sec ago`, `上次成功采集距今 ${age} 秒`);
-      if (collecting === true) current += ` · ${tr("Collection in progress", "正在采集")}`;
-    }
+    const observed = new Date(issue.observed_at).toLocaleString();
+    const severity = severityLabel(issue.severity);
     diagnostics.push({
       id: `issue-${issue.code}-${issue.subject_id ?? "facility"}`,
       level: issue.severity === "critical" ? "critical" : issue.severity === "warning" ? "warning" : "info",
-      subject: issue.subject_id && issue.subject_id !== "observer" ? issue.subject_id : facility.label,
-      title: issueLabel(issue.code),
-      current,
+      subject: issue.subject_id ?? facility.label,
+      title: issue.code,
+      current: tr(`Reported ${severity} · ${observed}`, `报告级别 ${severity} · ${observed}`),
       basis: issue.code,
-      action: staleCollection && facility.console_url
-        ? tr("Check collection duration and workspace errors in Dev Mesh Console.", "到 Dev Mesh Console 检查实际采集耗时和工作区错误。")
-        : facility.console_url
+      action: facility.console_url
         ? tr("Open this facility's Console to inspect the owning workload and resolve it at the source.", "打开该设施的 Console，检查对应工作负载并从源头处理。")
         : tr("Inspect the owning facility; Sentinel only reads and reports this issue.", "检查对应设施；Sentinel 只读取并展示该问题。"),
     });
@@ -210,7 +166,7 @@ function facilityCard(facility: FacilityProjection): string {
     .join("");
   return `<article class="facility-card facility-card--interactive facility-card--${escapeHtml(facility.status)}" data-facility-id="${escapeHtml(facility.id)}" role="button" tabindex="0" aria-label="${escapeHtml(tr(`Open ${facility.label} details`, `打开 ${facility.label} 详情`))}">
     <div class="facility-card__heading"><span><i class="source-state source-state--${escapeHtml(facility.status)}"></i><b>${escapeHtml(facility.label)}</b></span><em>${escapeHtml(statusLabel(facility.status))}</em></div>
-    <div class="facility-card__meta"><span>${escapeHtml(facilityKindLabel(facility.kind))} · ${escapeHtml(facility.instance_id)}</span><span>${escapeHtml(facility.protocol_version)}</span></div>
+    <div class="facility-card__meta"><span>${escapeHtml(facility.kind)} · ${escapeHtml(facility.instance_id)}</span><span>${escapeHtml(facility.protocol_version)}</span></div>
     <div class="facility-card__metrics">${metrics || `<small>${tr("Waiting for the first observation", "等待首次观测")}</small>`}</div>
     <div class="facility-card__footer"><span>${facility.observed_at ? new Date(facility.observed_at).toLocaleTimeString() : "—"}</span><div class="facility-card__actions">${consoleControl(facility, true)}<span class="facility-details-link">${tr("Details", "详情")} →</span></div></div>
   </article>`;
@@ -229,18 +185,15 @@ export function renderFacilityDetailPage(facility?: FacilityProjection): string 
   const issues = facility.snapshot?.issues ?? [];
   const metricRows = metrics.map((metric) => `<li><span>${escapeHtml(metricLabel(metric.id))}<small>${escapeHtml(metric.id)}</small></span><strong>${escapeHtml(metricValue(metric))}</strong></li>`).join("");
   const issueRows = issues.map((issue) => {
-    const isDevMesh = issue.code.startsWith("dev_mesh.");
-    const subject = issue.subject_id && (!isDevMesh || issue.subject_id !== "observer") ? ` · ${issue.subject_id}` : "";
-    const label = isDevMesh ? issueLabel(issue.code) : issue.code;
-    const severity = isDevMesh ? severityLabel(issue.severity) : issue.severity;
-    return `<li class="facility-issue facility-issue--${escapeHtml(issue.severity)}"><span>${escapeHtml(label)}<small>${escapeHtml(`${issue.code}${subject}`)}</small></span><strong>${escapeHtml(severity)}</strong></li>`;
+    const subject = issue.subject_id ? ` · ${issue.subject_id}` : "";
+    return `<li class="facility-issue facility-issue--${escapeHtml(issue.severity)}"><span>${escapeHtml(issue.code)}<small>${escapeHtml(`${issue.code}${subject}`)}</small></span><strong>${escapeHtml(issue.severity)}</strong></li>`;
   }).join("");
   const headline = headlineMetrics(facility).map((metric) => `<span><small>${escapeHtml(metricLabel(metric.id))}</small><strong>${escapeHtml(metricValue(metric))}</strong></span>`).join("");
   const capturedAt = facility.snapshot?.captured_at ?? facility.observed_at;
   const diagnosticPanel = renderAttentionDiagnostics(facilityDiagnostics(facility));
 
   return `<section class="resource-section resource-section--detail facility-instance-page">
-    <header class="facility-instance-header"><div><p class="eyebrow">${escapeHtml(facilityKindLabel(facility.kind))} · ${escapeHtml(facility.instance_id)}</p><span class="facility-detail__identity"><i class="source-state source-state--${escapeHtml(facility.status)}"></i><h2>${escapeHtml(facility.label)}</h2></span><p>${escapeHtml(facility.protocol)} · ${escapeHtml(facility.protocol_version)}</p></div><div><span class="pill pill--${escapeHtml(facility.status)}">${escapeHtml(statusLabel(facility.status))}</span>${consoleControl(facility)}</div></header>
+    <header class="facility-instance-header"><div><p class="eyebrow">${escapeHtml(facility.kind)} · ${escapeHtml(facility.instance_id)}</p><span class="facility-detail__identity"><i class="source-state source-state--${escapeHtml(facility.status)}"></i><h2>${escapeHtml(facility.label)}</h2></span><p>${escapeHtml(facility.protocol)} · ${escapeHtml(facility.protocol_version)}</p></div><div><span class="pill pill--${escapeHtml(facility.status)}">${escapeHtml(statusLabel(facility.status))}</span>${consoleControl(facility)}</div></header>
     ${diagnosticPanel}
     ${headline ? `<div class="facility-instance-headlines">${headline}</div>` : ""}
     <div class="facility-detail__facts">
