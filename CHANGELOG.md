@@ -1,8 +1,8 @@
 # Changelog
 
-## 2.6.0 — Unreleased
+## 2.6.0 — 2027-01-01
 
-Published installers are listed in the [README](README.md).
+macOS stable release for Apple Silicon on macOS 13+. Windows x64 downloads are available in the 2.2.0-beta.1 preview.
 
 ### Changed
 

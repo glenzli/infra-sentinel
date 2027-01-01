@@ -102,14 +102,16 @@ class UsageReceiptTests(unittest.TestCase):
                 self.assertEqual(model["price_reference"]["model"], "gemini-4-argon")
 
     def test_receipt_effort_pricing_preserves_raw_model_and_includes_reasoning_once(self) -> None:
+        completed = datetime(2026, 12, 19, 12).astimezone()
         with tempfile.TemporaryDirectory() as temporary:
             store = UsageReceiptStore(Path(temporary))
-            raw = receipt(client="agy", model="gemini-3.8-flash-high")
+            raw = receipt(client="agy", model="gemini-3.8-flash-high", completed_at=completed.isoformat())
             raw["usage"] = {"input_tokens": 68372, "output_tokens": 74488, "total_tokens": 142860,
                             "reasoning_output_tokens": 68896, "cached_input_tokens": 0}
             store.record(prepare_receipt(raw))
-            now = datetime.now().timestamp()
-            result = CliUsageReceiptCollector(store.summary).collect(CollectorContext({"epoch": now}, {})).snapshot
+            result = CliUsageReceiptCollector(store.summary).collect(
+                CollectorContext({"epoch": completed.timestamp()}, {})
+            ).snapshot
             reference = result["models"][0]["price_reference"]
             self.assertEqual(result["models"][0]["id"], "gemini-3.8-flash-high")
             self.assertEqual(reference["model"], "gemini-3.8-flash")
@@ -123,19 +125,22 @@ class UsageReceiptTests(unittest.TestCase):
             self.assertEqual(result["usage"]["today"]["tokens"], 142860)
 
     def test_partial_missing_cache_and_unknown_suffixes_remain_unpriced(self) -> None:
+        completed = datetime(2026, 12, 19, 12).astimezone()
         with tempfile.TemporaryDirectory() as temporary:
             store = UsageReceiptStore(Path(temporary))
             for event, model, cached in [("known-cache-0001", "gemini-3.8-flash-high", 40),
                                           ("unknown-cache-0002", "gemini-3.8-flash-high", None),
                                           ("unknown-suffix-0003", "gemini-3.8-flash-turbo", 0)]:
-                raw = receipt(event_id=event, client="agy", model=model)
+                raw = receipt(event_id=event, client="agy", model=model, completed_at=completed.isoformat())
                 raw["usage"] = {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
                 if cached is not None:
                     raw["usage"]["cached_input_tokens"] = cached
                 store.record(prepare_receipt(raw))
             summary = store.summary()
             self.assertEqual(len(summary["pricing"]), 3)
-            result = CliUsageReceiptCollector(store.summary).collect(CollectorContext({"epoch": datetime.now().timestamp()}, {})).snapshot
+            result = CliUsageReceiptCollector(store.summary).collect(
+                CollectorContext({"epoch": completed.timestamp()}, {})
+            ).snapshot
             priced = result["pricing"]["daily"][0]["reference"]
             self.assertEqual(priced["priced_tokens"], 120)
             self.assertEqual(priced["unpriced_tokens"], 240)

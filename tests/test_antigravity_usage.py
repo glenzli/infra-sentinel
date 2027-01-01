@@ -296,7 +296,7 @@ class AntigravityUsageTests(unittest.TestCase):
                 "output_tokens": 3,
                 "reasoning_tokens": 4,
             },
-        })
+        }, usage_date="2026-12-19")
         self.assertAlmostEqual(estimate.total_cost_usd, 0.0002625)
         self.assertEqual(estimate.priced_tokens, 640)
         self.assertEqual(estimate.unpriced_tokens, 10)
@@ -307,10 +307,11 @@ class AntigravityUsageTests(unittest.TestCase):
             "gemini-3.1-pro-low": {"input_tokens": 1_000_000},
             "gemini-3.7-flash-exp-b": {"input_tokens": 1_000_000},
             "gemini-pro-default": {"input_tokens": 1_000_000},
-        })
+        }, usage_date="2026-12-19")
         self.assertAlmostEqual(estimate.total_cost_usd, 9.75)
         self.assertEqual(estimate.priced_tokens, 4_000_000)
         self.assertEqual(estimate.unpriced_tokens, 0)
+
     def test_variant_projection_retains_observed_id_and_uses_each_usage_dates_price(self) -> None:
         dates = (datetime(2026, 10, 12, 12), datetime(2026, 11, 30, 12), datetime(2026, 12, 1, 12))
         model = "gemini-4-argon-trial"
